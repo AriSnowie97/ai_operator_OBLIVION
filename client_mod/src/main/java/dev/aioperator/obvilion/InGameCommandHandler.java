@@ -30,8 +30,8 @@ public class InGameCommandHandler {
 
         ClientSendMessageEvents.ALLOW_CHAT.register(message -> {
             String trimmed = message.trim();
-            if (trimmed.equals(".ai") || trimmed.startsWith(".ai ")) {
-                String prompt = trimmed.replaceFirst("^\\.ai", "").trim();
+            if (trimmed.equals(".aioper") || trimmed.startsWith(".aioper ")) {
+                String prompt = trimmed.replaceFirst("^\\.aioper", "").trim();
                 handleAiChatPrompt(prompt, wsClient);
                 return false;
             }
@@ -45,8 +45,8 @@ public class InGameCommandHandler {
 
         ClientSendMessageEvents.ALLOW_COMMAND.register(command -> {
             String trimmed = command.trim();
-            if (trimmed.equals("ai") || trimmed.startsWith("ai ")) {
-                String prompt = trimmed.replaceFirst("^ai", "").trim();
+            if (trimmed.equals("aioper") || trimmed.startsWith("aioper ")) {
+                String prompt = trimmed.replaceFirst("^aioper", "").trim();
                 handleAiChatPrompt(prompt, wsClient);
                 return false;
             }
@@ -64,8 +64,8 @@ public class InGameCommandHandler {
     private static void handleAiChatPrompt(String prompt, OperatorWebSocketClient wsClient) {
         String prefix = MinecraftBridge.CHAT_PREFIX;
         if (prompt == null || prompt.isBlank()) {
-            MinecraftBridge.printChatMessage(prefix + "§dИспользование: §f.ai <запрос для ИИ-режиссёра>");
-            MinecraftBridge.printChatMessage("§7Пример: §f.ai облети вокруг меня и начни запись");
+            MinecraftBridge.printChatMessage(prefix + "§dИспользование: §f.aioper <запрос для ИИ-режиссёра>");
+            MinecraftBridge.printChatMessage("§7Пример: §f.aioper облети вокруг меня и начни запись");
             return;
         }
         MinecraftBridge.printChatMessage(prefix + "§7🤖 Обрабатываю запрос: §f" + prompt);
@@ -339,7 +339,7 @@ public class InGameCommandHandler {
             }
             default -> {
                 MinecraftBridge.printChatMessage("§5§l=== ИИ ОПЕРАТОР OBLIVION ===");
-                MinecraftBridge.printChatMessage("§d.ai <запрос> §7- сказать ИИ-агенту (напр. §f.ai облети меня и начни запись§7)");
+                MinecraftBridge.printChatMessage("§d.aioper <запрос> §7- сказать ИИ-агенту (напр. §f.aioper облети меня и начни запись§7)");
                 MinecraftBridge.printChatMessage("§d.cam hud [on|off|left|right|bottom] §7- мини-окошко превью и радара");
                 MinecraftBridge.printChatMessage("§d.cam peek [сек] §7- заглянуть в кадр камеры (4с) и вернуться к игре");
                 MinecraftBridge.printChatMessage("§d.cam set §7- поставить маркер камеры здесь (играя от 1-го лица)");
