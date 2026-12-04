@@ -77,12 +77,19 @@ public final class PluginMessageBridge implements PluginMessageListener, Listene
         }
     }
 
+    /** Client-supplied strings are untrusted: strip formatting codes / control chars and cap length. */
+    private static String sanitizeVersion(String v) {
+        if (v == null) return "unknown";
+        String c = v.replaceAll("[^0-9A-Za-z.+_-]", "");
+        return c.isEmpty() ? "unknown" : (c.length() > 32 ? c.substring(0, 32) : c);
+    }
+
     private void handleHello(Player player, JsonObject pkt) {
         OperatorSessionManager.ModdedPlayerSession session = sessions.attachPlayer(player);
         if (session == null) return;
 
-        if (pkt.has("mod_version"))    session.setModVersion(pkt.get("mod_version").getAsString());
-        if (pkt.has("mc_version"))     session.setMcVersion(pkt.get("mc_version").getAsString());
+        if (pkt.has("mod_version"))    session.setModVersion(sanitizeVersion(pkt.get("mod_version").getAsString()));
+        if (pkt.has("mc_version"))     session.setMcVersion(sanitizeVersion(pkt.get("mc_version").getAsString()));
         if (pkt.has("obs_connected"))  session.setObsConnected(pkt.get("obs_connected").getAsBoolean());
         if (pkt.has("is_recording"))   session.setRecording(pkt.get("is_recording").getAsBoolean());
         if (pkt.has("freecam_active")) session.setFreecamActive(pkt.get("freecam_active").getAsBoolean());

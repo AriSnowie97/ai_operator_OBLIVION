@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+.venv
+data
+client_mod
+server_plugin
+*.docx
+tz_content.txt
+__pycache__
+tests

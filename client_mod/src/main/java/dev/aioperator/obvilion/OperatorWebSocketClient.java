@@ -45,9 +45,15 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
         final String url = this.activeCoreUrl;
         AiOperatorClient.LOGGER.info("[ИИ Оператор OBLIVION] Подключаемся к Core: {}", url);
         try {
-            httpClient.newWebSocketBuilder()
+            java.net.http.WebSocket.Builder wsBuilder = httpClient.newWebSocketBuilder()
                     .header("X-Mod-Version", AiOperatorClient.MOD_VERSION)
-                    .connectTimeout(Duration.ofSeconds(5))
+                    .connectTimeout(Duration.ofSeconds(5));
+            // Token goes ONLY to the user-configured Core URL, never to a server-provided one.
+            String wsTok = config.getToken();
+            if (wsTok != null && !wsTok.isBlank() && url.equals(config.getCoreUrl())) {
+                wsBuilder.header("X-Auth-Token", wsTok);
+            }
+            wsBuilder
                     .buildAsync(URI.create(url), this)
                     .thenAccept(ws -> {
                         this.webSocket = ws;
@@ -73,7 +79,10 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
             AiOperatorClient.LOGGER.info("[ИИ Оператор OBLIVION] Авто-URL от сервера отключён в конфиге (core.auto_from_server=false)");
             return;
         }
-        if (newUrl == null || (!newUrl.startsWith("ws://") && !newUrl.startsWith("wss://"))) {
+        // Only TLS endpoints are accepted from a server (plain ws:// only for localhost).
+        if (newUrl == null || newUrl.length() > 256
+                || !(newUrl.startsWith("wss://") || newUrl.startsWith("ws://localhost") || newUrl.startsWith("ws://127.0.0.1"))) {
+            AiOperatorClient.LOGGER.warn("[ИИ Оператор OBLIVION] Отклонён небезопасный Core URL от сервера");
             return;
         }
         if (newUrl.equals(this.activeCoreUrl) && connected.get()) {
@@ -347,9 +356,11 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
     public void unlockEmergency() {
         try {
             String baseUrl = activeCoreUrl.replaceFirst("^ws(s)?://", "http$1://").replaceFirst("/ws/client$", "");
-            String token = (config.getToken() != null && !config.getToken().isBlank())
-                    ? config.getToken()
-                    : "obl-operator-secret-2026";
+            String token = config.getToken();
+            if (token == null || token.isBlank() || !activeCoreUrl.equals(config.getCoreUrl())) {
+                MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§cТокен не задан (core.token) или Core задан сервером — разблокировка недоступна");
+                return;
+            }
             java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/api/emergency_reset"))
                     .header("Content-Type", "application/json")

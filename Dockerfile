@@ -15,6 +15,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+RUN useradd -r -u 10001 app && mkdir -p /app/data && chown -R app /app
+USER app
+
 EXPOSE 8000
 
 CMD ["sh", "-c", "uvicorn core.server:app --host 0.0.0.0 --port ${PORT:-8000}"]

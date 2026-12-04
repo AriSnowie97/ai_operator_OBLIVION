@@ -11,7 +11,7 @@ import java.util.Properties;
  * Пример файла:
  *   core.url=ws://localhost:8000/ws/client
  *   core.token=
- *   core.auto_from_server=true
+ *   core.auto_from_server=false
  *   ui.show_toasts=true
  *   telemetry.interval_ms=50
  */
@@ -61,7 +61,7 @@ public class OperatorConfig {
         try {
             interval = Integer.parseInt(props.getProperty("telemetry.interval_ms", "50"));
         } catch (NumberFormatException ignored) {}
-        boolean autoFromServer = Boolean.parseBoolean(props.getProperty("core.auto_from_server", "true"));
+        boolean autoFromServer = Boolean.parseBoolean(props.getProperty("core.auto_from_server", "false"));
         boolean showToasts = Boolean.parseBoolean(props.getProperty("ui.show_toasts", "true"));
         boolean showPreviewHud = Boolean.parseBoolean(props.getProperty("ui.show_preview_hud", "true"));
 
@@ -78,7 +78,7 @@ public class OperatorConfig {
                 core.token=
 
                 # Автоматически получать адрес Core-сервера от серверного плагина OBLIVION
-                core.auto_from_server=true
+                core.auto_from_server=false
 
                 # Показывать всплывающие уведомления «как ачивка» (Toast)
                 ui.show_toasts=true

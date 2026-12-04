@@ -1,5 +1,6 @@
 import os
 import json
+import secrets
 import yaml
 from pathlib import Path
 from typing import Dict, Any, List
@@ -20,7 +21,14 @@ class Config:
         server_cfg = self.raw_config.get("server", {})
         self.host: str = os.getenv("HOST", server_cfg.get("host", "0.0.0.0"))
         self.port: int = int(os.getenv("PORT", server_cfg.get("port", 8000)))
-        self.secret_token: str = os.getenv("SECRET_TOKEN", server_cfg.get("secret_token", "obl-operator-secret-2026"))
+        # Never ship a default secret. If SECRET_TOKEN is unset or too short, generate a random
+        # per-process token so privileged endpoints stay locked until the operator configures one.
+        token = os.getenv("SECRET_TOKEN", "")
+        if len(token) < 16:
+            print("[SECURITY] SECRET_TOKEN is not set or shorter than 16 chars - privileged API is locked. "
+                  "Set a strong SECRET_TOKEN environment variable.")
+            token = secrets.token_urlsafe(32)
+        self.secret_token: str = token
         
         self.roles_config = self.raw_config.get("roles", {})
         self.safety_config = self.raw_config.get("safety", {})

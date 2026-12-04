@@ -62,7 +62,9 @@ class CameraController:
         self.client_socket = websocket
         self.status.client_connected = True
         print("[CameraController] Minecraft GPU client connected via WebSocket.", file=sys.stderr)
-    async def unregister_client(self):
+    async def unregister_client(self, websocket=None):
+        if websocket is not None and self.client_socket is not websocket:
+            return  # a stale/rival socket must not drop the active client
         self.client_socket = None
         self.status.client_connected = False
         print("[CameraController] Minecraft GPU client disconnected.", file=sys.stderr)

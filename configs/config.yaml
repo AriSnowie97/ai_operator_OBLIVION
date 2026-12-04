@@ -2,7 +2,7 @@
 server:
   host: "0.0.0.0"
   port: 8000
-  secret_token: "obl-operator-secret-2026"
+  # secret_token is read ONLY from the SECRET_TOKEN environment variable
   enable_cors: true
 
 mcp:

@@ -1,3 +1,24 @@
+// --- Auth: token is entered by the operator and kept only in sessionStorage (never hard-coded) ---
+function getAuthToken(force) {
+  let t = sessionStorage.getItem('oblivion_token');
+  if (!t || force) {
+    t = window.prompt('Введите токен доступа (SECRET_TOKEN):') || '';
+    if (t) sessionStorage.setItem('oblivion_token', t); else sessionStorage.removeItem('oblivion_token');
+  }
+  return t;
+}
+const _origFetch = window.fetch.bind(window);
+window.fetch = async (url, opts = {}) => {
+  const headers = Object.assign({}, opts.headers || {});
+  const t = sessionStorage.getItem('oblivion_token');
+  if (t) headers['X-Auth-Token'] = t;
+  const res = await _origFetch(url, Object.assign({}, opts, { headers }));
+  if (res.status === 401 && !opts._retried) {
+    if (getAuthToken(true)) return window.fetch(url, Object.assign({}, opts, { _retried: true }));
+  }
+  return res;
+};
+
 let telemetryWs = null;
 let currentStatus = {
   position: { x: 0, y: 100, z: 0, pitch: 15, yaw: 0, roll: 0, fov: 70 },
@@ -106,7 +127,7 @@ requestAnimationFrame(drawHorizonRadar);
 
 function initWebSocket() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${protocol}//${window.location.host}/ws/telemetry`;
+  const wsUrl = `${protocol}//${window.location.host}/ws/telemetry?token=${encodeURIComponent(getAuthToken(false))}`;
 
   telemetryWs = new WebSocket(wsUrl);
 
@@ -206,10 +227,13 @@ async function loadPresets() {
     for (const [name, p] of Object.entries(presets)) {
       const card = document.createElement('div');
       card.className = `preset-card ${currentStatus.active_preset === name ? 'active' : ''}`;
-      card.innerHTML = `
-        <span class="preset-title">${p.name}</span>
-        <span class="preset-desc">${p.description || `(${p.x}, ${p.y}, ${p.z})`}</span>
-      `;
+      const t = document.createElement('span');
+      t.className = 'preset-title';
+      t.textContent = p.name;
+      const d = document.createElement('span');
+      d.className = 'preset-desc';
+      d.textContent = p.description || `(${p.x}, ${p.y}, ${p.z})`;
+      card.append(t, d);
       card.onclick = () => applyPreset(name);
       container.appendChild(card);
     }
@@ -244,14 +268,20 @@ async function loadAuditLogs() {
     logs.forEach(log => {
       const item = document.createElement('div');
       item.className = 'audit-item';
-      const roleClass = log.caller_role === 'ai_agent' ? 'ai' : log.caller_role;
-      item.innerHTML = `
-        <div>
-          <span class="audit-role ${roleClass}">${log.caller_role}</span>
-          <span class="audit-action">${log.action}</span>
-        </div>
-        <span class="audit-status ${log.status}">${log.status}</span>
-      `;
+      const safeCls = v => String(v).replace(/[^a-z_]/gi, '');
+      const roleClass = log.caller_role === 'ai_agent' ? 'ai' : safeCls(log.caller_role);
+      const left = document.createElement('div');
+      const r = document.createElement('span');
+      r.className = `audit-role ${roleClass}`;
+      r.textContent = log.caller_role;
+      const a = document.createElement('span');
+      a.className = 'audit-action';
+      a.textContent = log.action;
+      left.append(r, a);
+      const st = document.createElement('span');
+      st.className = `audit-status ${safeCls(log.status)}`;
+      st.textContent = log.status;
+      item.append(left, st);
       container.appendChild(item);
     });
   } catch (e) {
@@ -356,10 +386,7 @@ document.getElementById('btn-emergency-reset').addEventListener('click', async f
   try {
     const res = await fetch('/api/emergency_reset', {
       method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'X-Auth-Token': 'obl-operator-secret-2026'
-      }
+      headers: { 'Content-Type': 'application/json' }
     });
     const data = await res.json();
     if (res.ok) {

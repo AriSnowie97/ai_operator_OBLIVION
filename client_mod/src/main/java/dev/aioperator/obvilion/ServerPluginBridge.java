@@ -450,6 +450,8 @@ public class ServerPluginBridge {
             case "orbit" -> {
                 cam.setManualOverride(false);
                 double radius = pkt.has("value") ? pkt.get("value").getAsDouble() : 10.0;
+                if (!Double.isFinite(radius)) break;
+                radius = Math.max(1.0, Math.min(200.0, radius));
                 double[] p = MinecraftBridge.getPlayerPos();
                 JsonObject orbitPkt = new JsonObject();
                 JsonArray arr = new JsonArray();
@@ -480,7 +482,7 @@ public class ServerPluginBridge {
             }
             case "fov" -> {
                 if (pkt.has("value")) {
-                    int fov = pkt.get("value").getAsInt();
+                    int fov = Math.max(30, Math.min(110, pkt.get("value").getAsInt()));
                     MinecraftBridge.setFov(fov);
                     ToastNotifier.showCameraMode("FOV: " + fov + "°");
                 }

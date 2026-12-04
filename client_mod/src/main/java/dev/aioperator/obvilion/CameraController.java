@@ -264,6 +264,8 @@ public class CameraController {
 
     public void handleSetFov(JsonObject packet) {
         float fov = packet.get("fov").getAsFloat();
+        if (!Float.isFinite(fov)) return;
+        fov = Math.max(30f, Math.min(110f, fov));
         MinecraftBridge.setFov((int) fov);
         AiOperatorClient.LOGGER.info("[Camera] SET_FOV → {}°", fov);
     }

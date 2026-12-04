@@ -1,11 +1,13 @@
 import os
 import json
+import hmac
+import math
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Dict, Any, Optional
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Body, Header
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Body, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -36,22 +38,66 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+_cors_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins,  # empty by default: same-origin dashboard only
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-Auth-Token", "X-Role"],
 )
 
+MAX_WS_MESSAGE = 64 * 1024
+MAX_PROMPT_LEN = 2000
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
+
+
+def token_valid(token: Optional[str]) -> bool:
+    if not token or not config.secret_token:
+        return False
+    return hmac.compare_digest(token.encode("utf-8"), config.secret_token.encode("utf-8"))
+
+
+def num(value: Any, default: float, lo: float, hi: float) -> float:
+    """Parse a finite float within [lo, hi]; reject NaN/inf/garbage."""
+    if value is None:
+        return default
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid numeric value")
+    if not math.isfinite(v) or v < lo or v > hi:
+        raise HTTPException(status_code=400, detail="Numeric value out of range")
+    return v
+
+
+COORD = 30_000_000.0
+
 def get_user_role(auth_token: Optional[str] = None, role_header: Optional[str] = None) -> UserRole:
-    if auth_token == config.secret_token or role_header == "admin":
-        return UserRole.ADMIN
+    """Role is derived ONLY from a valid token. X-Role may merely downgrade."""
+    if not token_valid(auth_token):
+        return UserRole.VIEWER
     if role_header == "streamer":
         return UserRole.STREAMER
     if role_header == "ai_agent":
         return UserRole.AI_AGENT
-    return UserRole.STREAMER
+    if role_header == "viewer":
+        return UserRole.VIEWER
+    return UserRole.ADMIN
+
+
+def require_auth(auth_token: Optional[str]) -> None:
+    if not token_valid(auth_token):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
 
 @app.get("/api/status")
 async def get_status():
@@ -65,14 +111,14 @@ async def move_camera(
 ):
     role = get_user_role(x_token, x_role)
     result = await camera_controller.move_camera(
-        x=float(body.get("x", 0.0)),
-        y=float(body.get("y", 100.0)),
-        z=float(body.get("z", 0.0)),
-        pitch=float(body["pitch"]) if "pitch" in body and body["pitch"] is not None else None,
-        yaw=float(body["yaw"]) if "yaw" in body and body["yaw"] is not None else None,
-        roll=float(body.get("roll", 0.0)),
-        duration=float(body.get("duration", 1.0)),
-        smoothing=body.get("smoothing", "cinematic"),
+        x=num(body.get("x"), 0.0, -COORD, COORD),
+        y=num(body.get("y"), 100.0, -4096, 4096),
+        z=num(body.get("z"), 0.0, -COORD, COORD),
+        pitch=num(body.get("pitch"), None, -90, 90),
+        yaw=num(body.get("yaw"), None, -3600, 3600),
+        roll=num(body.get("roll"), 0.0, -180, 180),
+        duration=num(body.get("duration"), 1.0, 0.05, 60),
+        smoothing=str(body.get("smoothing", "cinematic"))[:32],
         caller_role=role,
         caller_id=f"web_{role.value}"
     )
@@ -88,12 +134,12 @@ async def start_orbit(
 ):
     role = get_user_role(x_token, x_role)
     result = await camera_controller.start_orbit(
-        center_x=float(body.get("center_x", 0.0)),
-        center_y=float(body.get("center_y", 100.0)),
-        center_z=float(body.get("center_z", 0.0)),
-        radius=float(body.get("radius", 15.0)),
-        speed_deg_sec=float(body.get("speed", 15.0)),
-        height_offset=float(body.get("height_offset", 5.0)),
+        center_x=num(body.get("center_x"), 0.0, -COORD, COORD),
+        center_y=num(body.get("center_y"), 100.0, -4096, 4096),
+        center_z=num(body.get("center_z"), 0.0, -COORD, COORD),
+        radius=num(body.get("radius"), 15.0, 0.5, 500),
+        speed_deg_sec=num(body.get("speed"), 15.0, -360, 360),
+        height_offset=num(body.get("height_offset"), 5.0, -500, 500),
         caller_role=role,
         caller_id=f"web_{role.value}"
     )
@@ -106,7 +152,7 @@ async def return_to_player(
     x_token: Optional[str] = Header(None, alias="X-Auth-Token"),
     x_role: Optional[str] = Header("streamer", alias="X-Role")
 ):
-    role = get_user_role(x_token, x_role)
+    require_auth(x_token)
     await camera_controller.send_to_client({"type": "RETURN_TO_PLAYER"})
     return {"success": True, "message": "Returning camera to player"}
 
@@ -118,8 +164,8 @@ async def set_fov(
 ):
     role = get_user_role(x_token, x_role)
     result = await camera_controller.set_fov(
-        fov=float(body.get("fov", 70.0)),
-        duration=float(body.get("duration", 0.5)),
+        fov=num(body.get("fov"), 70.0, 10, 130),
+        duration=num(body.get("duration"), 0.5, 0.05, 60),
         caller_role=role,
         caller_id=f"web_{role.value}"
     )
@@ -138,8 +184,8 @@ async def apply_preset(
     x_role: Optional[str] = Header("streamer", alias="X-Role")
 ):
     role = get_user_role(x_token, x_role)
-    name = body.get("name", "")
-    duration = float(body.get("duration", 1.5))
+    name = str(body.get("name", ""))[:64]
+    duration = num(body.get("duration"), 1.5, 0.05, 60)
     result = await camera_controller.apply_preset(
         name=name,
         duration=duration,
@@ -157,8 +203,8 @@ async def save_preset(
     x_role: Optional[str] = Header("streamer", alias="X-Role")
 ):
     role = get_user_role(x_token, x_role)
-    name = body.get("name", "")
-    description = body.get("description", "")
+    name = str(body.get("name", ""))[:64]
+    description = str(body.get("description", ""))[:256]
     result = await camera_controller.save_preset(
         name=name,
         description=description,
@@ -197,8 +243,9 @@ async def emergency_stop(
     x_token: Optional[str] = Header(None, alias="X-Auth-Token"),
     x_role: Optional[str] = Header("streamer", alias="X-Role")
 ):
+    require_auth(x_token)
     role = get_user_role(x_token, x_role)
-    reason = body.get("reason", "Web user pressed emergency STOP-CRANE")
+    reason = str(body.get("reason", "Web user pressed emergency STOP-CRANE"))[:200]
     result = await camera_controller.emergency_stop(reason=reason, caller_role=role, caller_id=f"web_{role.value}")
     return result
 
@@ -207,14 +254,19 @@ async def emergency_reset(
     body: Dict[str, Any] = Body(default={}),
     x_token: Optional[str] = Header(None, alias="X-Auth-Token")
 ):
-    # Allow unlock from dashboard or with token
+    if not token_valid(x_token):
+        raise HTTPException(status_code=401, detail="Admin token required")
     ok, msg = policy_engine.reset_emergency_lock(UserRole.ADMIN)
     await audit_logger.log("admin", "admin_web", "emergency_reset", {}, status="allowed")
     await camera_controller.broadcast_telemetry()
     return {"success": ok, "message": msg}
 
 @app.get("/api/logs")
-async def get_logs(limit: int = Query(50, ge=1, le=200)):
+async def get_logs(
+    limit: int = Query(50, ge=1, le=200),
+    x_token: Optional[str] = Header(None, alias="X-Auth-Token")
+):
+    require_auth(x_token)
     logs = await audit_logger.get_logs(limit=limit)
     return logs
 
@@ -227,7 +279,9 @@ async def get_ai_status():
     return ai_director.get_status()
 
 @app.get("/api/ai/models")
-async def get_ai_models(refresh: bool = Query(False)):
+async def get_ai_models(refresh: bool = Query(False), x_token: Optional[str] = Header(None, alias="X-Auth-Token")):
+    if refresh:
+        require_auth(x_token)
     models = await ai_director.get_available_models(force_refresh=refresh)
     return {
         "selected_model": ai_director.get_status()["selected_model"],
@@ -236,26 +290,38 @@ async def get_ai_models(refresh: bool = Query(False)):
     }
 
 @app.post("/api/ai/model")
-async def set_ai_model(body: Dict[str, Any] = Body(...)):
+async def set_ai_model(
+    body: Dict[str, Any] = Body(...),
+    x_token: Optional[str] = Header(None, alias="X-Auth-Token")
+):
+    require_auth(x_token)
     model_id = str(body.get("model", "auto")).strip()
     return ai_director.set_model(model_id)
 
 @app.post("/api/ai/chat")
-async def ai_chat(body: Dict[str, Any] = Body(...)):
-    prompt = str(body.get("prompt", "")).strip()
-    player = body.get("player")
-    source = str(body.get("source", "web"))
-    model = body.get("model")
+async def ai_chat(
+    body: Dict[str, Any] = Body(...),
+    x_token: Optional[str] = Header(None, alias="X-Auth-Token")
+):
+    require_auth(x_token)
+    prompt = str(body.get("prompt", "")).strip()[:MAX_PROMPT_LEN]
+    player = str(body["player"])[:32] if body.get("player") else None
+    source = "web"
+    model = str(body["model"])[:100] if body.get("model") else None
     result = await ai_director.chat(prompt=prompt, player_name=player, source=source, override_model=model)
     return result
 
 @app.post("/api/ai/reset")
-async def ai_reset():
+async def ai_reset(x_token: Optional[str] = Header(None, alias="X-Auth-Token")):
+    require_auth(x_token)
     ai_director.clear_history()
     return {"success": True, "message": "История диалога ИИ-оператора очищена"}
 
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(websocket: WebSocket):
+    if not token_valid(websocket.headers.get("x-auth-token") or websocket.query_params.get("token")):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     await camera_controller.register_telemetry_listener(websocket)
     try:
@@ -267,40 +333,56 @@ async def websocket_telemetry(websocket: WebSocket):
 
 @app.websocket("/ws/client")
 async def websocket_minecraft_client(websocket: WebSocket):
+    if not token_valid(websocket.headers.get("x-auth-token") or websocket.query_params.get("token")):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     await camera_controller.register_client(websocket)
     try:
         while True:
             data_raw = await websocket.receive_text()
+            if len(data_raw) > MAX_WS_MESSAGE:
+                await websocket.close(code=1009)
+                break
             try:
                 pkt = json.loads(data_raw)
+                if not isinstance(pkt, dict):
+                    continue
                 pkt_type = pkt.get("type")
                 if pkt_type == "TELEMETRY":
                     pos = camera_controller.status.position
-                    pos.x = pkt.get("x", pos.x)
-                    pos.y = pkt.get("y", pos.y)
-                    pos.z = pkt.get("z", pos.z)
-                    pos.pitch = pkt.get("pitch", pos.pitch)
-                    pos.yaw = pkt.get("yaw", pos.yaw)
-                    pos.roll = pkt.get("roll", pos.roll)
-                    pos.fov = pkt.get("fov", pos.fov)
+                    def _tv(key, cur, lo, hi):
+                        try:
+                            v = float(pkt.get(key, cur))
+                        except (TypeError, ValueError):
+                            return cur
+                        return v if math.isfinite(v) and lo <= v <= hi else cur
+                    pos.x = _tv("x", pos.x, -COORD, COORD)
+                    pos.y = _tv("y", pos.y, -COORD, COORD)
+                    pos.z = _tv("z", pos.z, -COORD, COORD)
+                    pos.pitch = _tv("pitch", pos.pitch, -90, 90)
+                    pos.yaw = _tv("yaw", pos.yaw, -36000, 36000)
+                    pos.roll = _tv("roll", pos.roll, -180, 180)
+                    pos.fov = _tv("fov", pos.fov, 10, 130)
                     if "player_x" in pkt and "player_y" in pkt and "player_z" in pkt:
                         camera_controller.update_player_position(
-                            pkt["player_x"], pkt["player_y"], pkt["player_z"]
+                            _tv("player_x", 0.0, -COORD, COORD),
+                            _tv("player_y", 0.0, -COORD, COORD),
+                            _tv("player_z", 0.0, -COORD, COORD),
                         )
-                    camera_controller.status.fps = pkt.get("fps", 60.0)
-                    camera_controller.status.ping_ms = pkt.get("ping", 5.0)
+                    camera_controller.status.fps = _tv("fps", 60.0, 0, 10000)
+                    camera_controller.status.ping_ms = _tv("ping", 5.0, 0, 100000)
                     if "obs_connected" in pkt:
                         camera_controller.status.obs_connected = bool(pkt["obs_connected"])
                     if "is_recording" in pkt:
                         camera_controller.status.is_recording = bool(pkt["is_recording"])
                     await camera_controller.broadcast_telemetry()
                 elif pkt_type == "RECORDING_STATE":
-                    camera_controller.status.is_recording = pkt.get("recording", False)
+                    camera_controller.status.is_recording = bool(pkt.get("recording", False))
                     await camera_controller.broadcast_telemetry()
                 elif pkt_type == "AI_PROMPT":
-                    prompt_text = str(pkt.get("prompt", "")).strip()
-                    player_name = pkt.get("player")
+                    prompt_text = str(pkt.get("prompt", "")).strip()[:MAX_PROMPT_LEN]
+                    player_name = str(pkt["player"])[:32] if pkt.get("player") else None
                     async def _run_ai_and_reply(p_text: str, p_name: Optional[str]):
                         res = await ai_director.chat(prompt=p_text, player_name=p_name, source="minecraft")
                         await camera_controller.send_to_client({
@@ -312,9 +394,9 @@ async def websocket_minecraft_client(websocket: WebSocket):
                         })
                     asyncio.create_task(_run_ai_and_reply(prompt_text, player_name))
             except Exception as e:
-                print(f"[WS Client] Error handling packet: {e}")
+                print(f"[WS Client] Error handling packet: {type(e).__name__}")
     except WebSocketDisconnect:
-        await camera_controller.unregister_client()
+        await camera_controller.unregister_client(websocket)
 
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")

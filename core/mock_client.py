@@ -1,3 +1,4 @@
+import os
 import asyncio
 import json
 import math
@@ -30,7 +31,7 @@ class MockMinecraftClient:
         print(f"[MockClient] Connecting to Core at {self.uri}...")
         while self.running:
             try:
-                async with websockets.connect(self.uri) as ws:
+                async with websockets.connect(self.uri, additional_headers={"X-Auth-Token": os.getenv("SECRET_TOKEN", "")}) as ws:
                     print("[MockClient] CONNECTED! Simulating GPU Client (Fabric 1.21.1 + Iris Shaders)...")
                     rx_task = asyncio.create_task(self.receive_loop(ws))
                     tx_task = asyncio.create_task(self.telemetry_loop(ws))

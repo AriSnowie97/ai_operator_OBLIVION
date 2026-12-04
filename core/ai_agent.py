@@ -2,6 +2,7 @@ import os
 import json
 import time
 import asyncio
+import re
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -283,8 +284,8 @@ class AiDirectorAgent:
 
         if api_key:
             try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}&pageSize=100"
-                req = urllib.request.Request(url, method="GET")
+                url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
+                req = urllib.request.Request(url, method="GET", headers={"x-goog-api-key": api_key})
                 with urllib.request.urlopen(req, timeout=10.0) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 for m in data.get("models", []):
@@ -370,6 +371,8 @@ class AiDirectorAgent:
     def _get_candidate_chain(self, override_model: Optional[str] = None) -> List[str]:
         all_discovered = [m["id"] for m in self.discover_models_sync()]
         chosen = (override_model or self._selected_model or "auto").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", chosen):
+            chosen = "auto"
         now = time.time()
 
         # Формируем базовую цепочку
@@ -396,6 +399,11 @@ class AiDirectorAgent:
     def _mark_cooldown(self, model_id: str, seconds: float):
         self._cooldown_until[model_id] = time.time() + seconds
 
+    @staticmethod
+    def _clean_name(v) -> str:
+        v = re.sub(r"[^A-Za-z0-9_]", "", str(v or ""))[:16]
+        return v or "user"
+
     def _build_live_context(self, player_name: Optional[str] = None) -> str:
         st = camera_controller.get_status()
         pos = st.position
@@ -403,7 +411,7 @@ class AiDirectorAgent:
         presets = list(config.presets.keys())
         return (
             f"[Текущая телеметрия OBLIVION]\n"
-            f"- Игрок: {player_name or 'игрок'} на координатах ({px:.1f}, {py:.1f}, {pz:.1f})\n"
+            f"- Игрок: {self._clean_name(player_name)} на координатах ({px:.1f}, {py:.1f}, {pz:.1f})\n"
             f"- Камера: ({pos.x:.1f}, {pos.y:.1f}, {pos.z:.1f}), pitch={pos.pitch:.1f}, yaw={pos.yaw:.1f}, FOV={pos.fov:.0f}\n"
             f"- Режим: {st.mode.value}, Клиент подключён: {st.client_connected}, OBS подключён: {st.obs_connected}, Идёт запись: {st.is_recording}\n"
             f"- Стоп-кран блокировка: {st.emergency_lock}\n"
@@ -440,11 +448,11 @@ class AiDirectorAgent:
                 payload["tools"] = [{"functionDeclarations": TOOL_DECLARATIONS}]
 
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             req = urllib.request.Request(
                 url,
                 data=body,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 method="POST",
             )
             try:
@@ -454,7 +462,7 @@ class AiDirectorAgent:
                     return data, None, model, tried
             except urllib.error.HTTPError as e:
                 raw_err = e.read().decode("utf-8", errors="replace")
-                last_err = f"HTTP {e.code} ({model}): {raw_err[:160]}"
+                last_err = f"HTTP {e.code} ({model})"
                 if e.code == 404:
                     self._mark_cooldown(model, 1800.0)  # модель отключена для новых ключей — пропускаем 30 мин
                     continue
@@ -466,7 +474,7 @@ class AiDirectorAgent:
                     continue
                 return None, last_err, model, tried
             except Exception as e:
-                last_err = f"{model}: {e}"
+                last_err = f"{model}: {type(e).__name__}"
                 self._mark_cooldown(model, 90.0)
                 continue
 
@@ -616,7 +624,7 @@ class AiDirectorAgent:
                 "actions": [],
             }
 
-        caller_id = f"ai_director_{source}_{player_name or 'user'}"
+        caller_id = f"ai_director_{self._clean_name(source)}_{self._clean_name(player_name)}"
         context_block = self._build_live_context(player_name)
         user_content = {
             "role": "user",
