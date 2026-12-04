@@ -17,6 +17,7 @@ class CameraController:
         self.status = CameraStatus()
         self.status.position = CameraPosition(x=0.0, y=100.0, z=0.0, pitch=15.0, yaw=0.0, roll=0.0, fov=70.0)
         self.status.active_preset = "safe_spawn"
+        self.player_position = (0.0, 100.0, 0.0)
         
         self.client_socket: Optional[WebSocket] = None
         self.telemetry_listeners: Set[WebSocket] = set()
@@ -27,6 +28,12 @@ class CameraController:
         
         # Subscribe to OBS Studio record state changes
         obs_client.on_record_state_change = self._on_obs_record_state
+
+    def update_player_position(self, x: float, y: float, z: float):
+        self.player_position = (float(x), float(y), float(z))
+
+    def get_player_position(self):
+        return self.player_position
 
     def get_status(self) -> CameraStatus:
         self.status.emergency_lock = policy_engine.is_locked()

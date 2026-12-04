@@ -359,6 +359,13 @@ public class ServerPluginBridge {
                     case "TOAST"         -> handleToast(pkt);
                     case "SET_RECORDING" -> handleSetRecording(pkt);
                     case "CAMERA_CMD"    -> handleCameraCommand(pkt);
+                    case "AI_PROMPT"     -> {
+                        String prompt = getString(pkt, "prompt", "");
+                        if (!prompt.isBlank() && wsClient != null) {
+                            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§7🤖 Обрабатываю запрос: §f" + prompt);
+                            wsClient.sendAiPrompt(prompt);
+                        }
+                    }
                     case "PING"          -> sendStateUpdate();
                     default -> AiOperatorClient.LOGGER.debug("[PluginBridge] Неизвестный пакет от плагина: {}", type);
                 }

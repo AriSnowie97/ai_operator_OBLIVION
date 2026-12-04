@@ -155,6 +155,33 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
                     String subtitle = packet.has("subtitle") ? packet.get("subtitle").getAsString() : "";
                     ToastNotifier.showCustom(title, subtitle);
                 }
+                case "PRESET_ANGLE"      -> {
+                    String angle = packet.has("angle") ? packet.get("angle").getAsString().toLowerCase() : "back";
+                    cameraController.setManualOverride(false);
+                    switch (angle) {
+                        case "front" -> { cameraController.setPresetFront(); ToastNotifier.showCameraMode("Ракурс: спереди"); }
+                        case "side"  -> { cameraController.setPresetSide(true); ToastNotifier.showCameraMode("Ракурс: сбоку"); }
+                        case "top"   -> { cameraController.setPresetTop(); ToastNotifier.showCameraMode("Ракурс: сверху"); }
+                        default      -> { cameraController.setPresetBehind(); ToastNotifier.showCameraMode("Ракурс: сзади"); }
+                    }
+                }
+                case "PAUSE_OPERATOR"    -> cameraController.setManualOverride(true);
+                case "PEEK_CAMERA"       -> {
+                    float sec = packet.has("seconds") ? packet.get("seconds").getAsFloat() : 4.0f;
+                    cameraController.toggleOrStartPeek(sec);
+                }
+                case "AI_REPLY"          -> {
+                    String reply = packet.has("reply") ? packet.get("reply").getAsString() : "Готово!";
+                    String model = packet.has("model") ? packet.get("model").getAsString() : "";
+                    boolean ok = !packet.has("success") || packet.get("success").getAsBoolean();
+                    String modelTag = !model.isBlank() ? " §8[" + model + "]§r " : " ";
+                    MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + (ok ? "§f🤖" : "§c🤖") + modelTag + reply);
+                    if (ok && packet.has("actions") && packet.get("actions").isJsonArray()
+                            && !packet.getAsJsonArray("actions").isEmpty()) {
+                        String shortSub = reply.length() > 42 ? reply.substring(0, 39) + "..." : reply;
+                        ToastNotifier.showCameraMode(shortSub);
+                    }
+                }
                 case "EMERGENCY_STOP"    -> cameraController.handleEmergencyStop(packet);
                 default -> AiOperatorClient.LOGGER.warn("[ИИ Оператор OBLIVION] Неизвестная команда: {}", type);
             }
@@ -265,6 +292,56 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
 
     public OperatorConfig getConfig() {
         return config;
+    }
+
+    /**
+     * Отправляет естественно-языковой запрос встроенному ИИ-агенту (Gemini) на Core-сервере.
+     * Работает через открытый WebSocket, а при его отсутствии — через HTTP POST /api/ai/chat.
+     */
+    public void sendAiPrompt(String prompt) {
+        if (prompt == null || prompt.isBlank()) return;
+
+        if (webSocket != null && connected.get()) {
+            JsonObject pkt = new JsonObject();
+            pkt.addProperty("type", "AI_PROMPT");
+            pkt.addProperty("prompt", prompt);
+            pkt.addProperty("player", MinecraftBridge.getPlayerName());
+            sendJson(pkt);
+            return;
+        }
+
+        // HTTP fallback, если WebSocket ещё переподключается
+        try {
+            String baseUrl = activeCoreUrl.replaceFirst("^ws(s)?://", "http$1://").replaceFirst("/ws/client$", "");
+            JsonObject bodyObj = new JsonObject();
+            bodyObj.addProperty("prompt", prompt);
+            bodyObj.addProperty("player", MinecraftBridge.getPlayerName());
+            bodyObj.addProperty("source", "minecraft_http");
+
+            java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/ai/chat"))
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofSeconds(25))
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(gson.toJson(bodyObj)))
+                    .build();
+
+            httpClient.sendAsync(req, java.net.http.HttpResponse.BodyHandlers.ofString())
+                    .thenAccept(res -> {
+                        try {
+                            JsonObject resp = gson.fromJson(res.body(), JsonObject.class);
+                            String reply = resp != null && resp.has("reply") ? resp.get("reply").getAsString() : "Готово!";
+                            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§f🤖 " + reply);
+                        } catch (Exception e) {
+                            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§cОшибка ответа ИИ: HTTP " + res.statusCode());
+                        }
+                    })
+                    .exceptionally(t -> {
+                        MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§cИИ-сервер недоступен: " + t.getMessage());
+                        return null;
+                    });
+        } catch (Exception e) {
+            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§cНе удалось отправить запрос ИИ: " + e.getMessage());
+        }
     }
 
     public void unlockEmergency() {

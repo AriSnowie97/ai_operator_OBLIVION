@@ -16,6 +16,7 @@ from core.camera_controller import camera_controller
 from core.policy_engine import policy_engine
 from core.audit_logger import audit_logger
 from core.obs_client import obs_client
+from core.ai_agent import ai_director
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -221,6 +222,38 @@ async def get_logs(limit: int = Query(50, ge=1, le=200)):
 async def get_blacklist():
     return config.blacklist_zones
 
+@app.get("/api/ai/status")
+async def get_ai_status():
+    return ai_director.get_status()
+
+@app.get("/api/ai/models")
+async def get_ai_models(refresh: bool = Query(False)):
+    models = await ai_director.get_available_models(force_refresh=refresh)
+    return {
+        "selected_model": ai_director.get_status()["selected_model"],
+        "last_used_model": ai_director.get_status()["model"],
+        "models": models,
+    }
+
+@app.post("/api/ai/model")
+async def set_ai_model(body: Dict[str, Any] = Body(...)):
+    model_id = str(body.get("model", "auto")).strip()
+    return ai_director.set_model(model_id)
+
+@app.post("/api/ai/chat")
+async def ai_chat(body: Dict[str, Any] = Body(...)):
+    prompt = str(body.get("prompt", "")).strip()
+    player = body.get("player")
+    source = str(body.get("source", "web"))
+    model = body.get("model")
+    result = await ai_director.chat(prompt=prompt, player_name=player, source=source, override_model=model)
+    return result
+
+@app.post("/api/ai/reset")
+async def ai_reset():
+    ai_director.clear_history()
+    return {"success": True, "message": "История диалога ИИ-оператора очищена"}
+
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(websocket: WebSocket):
     await websocket.accept()
@@ -251,6 +284,10 @@ async def websocket_minecraft_client(websocket: WebSocket):
                     pos.yaw = pkt.get("yaw", pos.yaw)
                     pos.roll = pkt.get("roll", pos.roll)
                     pos.fov = pkt.get("fov", pos.fov)
+                    if "player_x" in pkt and "player_y" in pkt and "player_z" in pkt:
+                        camera_controller.update_player_position(
+                            pkt["player_x"], pkt["player_y"], pkt["player_z"]
+                        )
                     camera_controller.status.fps = pkt.get("fps", 60.0)
                     camera_controller.status.ping_ms = pkt.get("ping", 5.0)
                     if "obs_connected" in pkt:
@@ -261,6 +298,19 @@ async def websocket_minecraft_client(websocket: WebSocket):
                 elif pkt_type == "RECORDING_STATE":
                     camera_controller.status.is_recording = pkt.get("recording", False)
                     await camera_controller.broadcast_telemetry()
+                elif pkt_type == "AI_PROMPT":
+                    prompt_text = str(pkt.get("prompt", "")).strip()
+                    player_name = pkt.get("player")
+                    async def _run_ai_and_reply(p_text: str, p_name: Optional[str]):
+                        res = await ai_director.chat(prompt=p_text, player_name=p_name, source="minecraft")
+                        await camera_controller.send_to_client({
+                            "type": "AI_REPLY",
+                            "success": res.get("success", False),
+                            "reply": res.get("reply", ""),
+                            "model": res.get("model", ""),
+                            "actions": [a.get("tool") for a in (res.get("actions") or [])],
+                        })
+                    asyncio.create_task(_run_ai_and_reply(prompt_text, player_name))
             except Exception as e:
                 print(f"[WS Client] Error handling packet: {e}")
     except WebSocketDisconnect:

@@ -374,7 +374,121 @@ document.getElementById('btn-emergency-reset').addEventListener('click', async f
   loadAuditLogs();
 });
 
+// ─── Встроенный ИИ-Режиссёр OBLIVION (Gemini) ──────────────────────────────
+const aiChatLog = document.getElementById('ai-chat-log');
+const aiChatForm = document.getElementById('ai-chat-form');
+const aiChatInput = document.getElementById('ai-chat-input');
+const aiChatSend = document.getElementById('ai-chat-send');
+const aiModelBadge = document.getElementById('badge-ai-model');
+const aiModelSelect = document.getElementById('ai-model-select');
+
+function appendAiMsg(text, role, tools = [], usedModel = '') {
+  if (!aiChatLog) return;
+  const div = document.createElement('div');
+  div.className = `ai-msg ${role === 'user' ? 'ai-msg-user' : 'ai-msg-bot'}`;
+  div.textContent = text;
+  if (role === 'bot' && (usedModel || (tools && tools.length > 0))) {
+    const badge = document.createElement('div');
+    badge.className = 'ai-msg-tools';
+    const meta = [];
+    if (usedModel) meta.push(`🤖 ${usedModel}`);
+    if (tools && tools.length > 0) meta.push(`⚡ ${tools.join(' · ')}`);
+    badge.textContent = meta.join('  |  ');
+    div.appendChild(badge);
+  }
+  aiChatLog.appendChild(div);
+  aiChatLog.scrollTop = aiChatLog.scrollHeight;
+}
+
+async function sendAiPrompt(promptText) {
+  const clean = (promptText || '').trim();
+  if (!clean) return;
+  appendAiMsg(clean, 'user');
+  if (aiChatInput) aiChatInput.value = '';
+  if (aiChatSend) { aiChatSend.disabled = true; aiChatSend.textContent = '...'; }
+
+  try {
+    const selectedModel = aiModelSelect ? aiModelSelect.value : 'auto';
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: clean, source: 'web', model: selectedModel })
+    });
+    const data = await res.json();
+    const tools = (data.actions || []).map(a => a.tool);
+    appendAiMsg(data.reply || 'Готово!', 'bot', tools, data.model || '');
+    if (data.model && aiModelBadge) {
+      aiModelBadge.textContent = `✓ ${data.model}`;
+      aiModelBadge.style.color = '#4ade80';
+    }
+    loadAuditLogs();
+  } catch (e) {
+    appendAiMsg('Ошибка соединения с ИИ-оператором.', 'bot');
+  } finally {
+    if (aiChatSend) { aiChatSend.disabled = false; aiChatSend.textContent = 'Отправить'; }
+  }
+}
+
+if (aiChatForm) {
+  aiChatForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendAiPrompt(aiChatInput ? aiChatInput.value : '');
+  });
+}
+
+if (aiModelSelect) {
+  aiModelSelect.addEventListener('change', async () => {
+    const val = aiModelSelect.value;
+    try {
+      await fetch('/api/ai/model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: val })
+      });
+      if (aiModelBadge) {
+        aiModelBadge.textContent = val === 'auto' ? '⚡ Авто' : `✓ ${val}`;
+      }
+    } catch (e) {}
+  });
+}
+
+document.querySelectorAll('.ai-chip').forEach(btn => {
+  btn.addEventListener('click', () => sendAiPrompt(btn.dataset.prompt));
+});
+
+async function loadAiStatus() {
+  try {
+    const [statusRes, modelsRes] = await Promise.all([
+      fetch('/api/ai/status'),
+      fetch('/api/ai/models')
+    ]);
+    const status = await statusRes.json();
+    const mData = await modelsRes.json();
+
+    if (aiModelSelect && Array.isArray(mData.models)) {
+      const current = mData.selected_model || 'auto';
+      aiModelSelect.innerHTML = `<option value="auto">⚡ Авто (${mData.models.length} моделей · failover)</option>`;
+      for (const m of mData.models) {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        opt.textContent = m.status === 'cooldown' ? `${m.id} (ожидание)` : m.id;
+        aiModelSelect.appendChild(opt);
+      }
+      aiModelSelect.value = current;
+    }
+
+    if (aiModelBadge) {
+      const count = (mData.models || []).length;
+      aiModelBadge.textContent = status.configured
+        ? (status.selected_model === 'auto' ? `⚡ Авто (${count})` : `✓ ${status.selected_model}`)
+        : 'Нет API ключа';
+      aiModelBadge.style.color = status.configured ? '#4ade80' : '#f87171';
+    }
+  } catch (e) {}
+}
+
 initWebSocket();
 loadPresets();
 loadAuditLogs();
+loadAiStatus();
 setInterval(loadAuditLogs, 5000);

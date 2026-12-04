@@ -132,6 +132,32 @@
 
     <div class="controls-column">
 
+      <div class="panel-card ai-director-card">
+        <h3>
+          <span>🤖 ИИ Оператор OBLIVION</span>
+          <span id="badge-ai-model" style="font-size: 0.7rem; color: #c084fc;">Авто</span>
+        </h3>
+        <div class="ai-model-bar">
+          <label for="ai-model-select">Модель:</label>
+          <select id="ai-model-select" class="ai-model-select">
+            <option value="auto">⚡ Авто (все модели · failover)</option>
+          </select>
+        </div>
+        <div id="ai-chat-log" class="ai-chat-log">
+          <div class="ai-msg ai-msg-bot">Привет! Напиши, как снять кадр — например: <em>«облети вокруг меня и начни запись»</em> или <em>«поставь ракурс сверху с FOV 50»</em>.</div>
+        </div>
+        <div class="ai-quick-chips">
+          <button class="ai-chip" data-prompt="Облети вокруг меня с радиусом 10 и начни запись">🌀 Орбита + REC</button>
+          <button class="ai-chip" data-prompt="Поставь камеру спереди на лицо и сделай кино-зум FOV 45">🎥 Крупный план</button>
+          <button class="ai-chip" data-prompt="Поставь камеру сверху">🦅 Сверху</button>
+          <button class="ai-chip" data-prompt="Останови запись и верни меня в обычный режим игры">⏹ Стоп и в игру</button>
+        </div>
+        <form id="ai-chat-form" class="ai-chat-form">
+          <input type="text" id="ai-chat-input" placeholder="Команда для ИИ-оператора..." autocomplete="off">
+          <button type="submit" id="ai-chat-send" class="toggle-btn active">Отправить</button>
+        </form>
+      </div>
+
       <div class="panel-card">
         <h3>
           <span>Пресеты и Waypoints</span>

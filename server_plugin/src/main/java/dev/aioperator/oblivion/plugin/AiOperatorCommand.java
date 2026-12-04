@@ -19,7 +19,7 @@ import java.util.List;
  */
 public final class AiOperatorCommand implements CommandExecutor, TabCompleter {
 
-    private static final List<String> SUBCOMMANDS = Arrays.asList("status", "list", "rec", "cam", "toast", "reload", "help");
+    private static final List<String> SUBCOMMANDS = Arrays.asList("ai", "status", "list", "rec", "cam", "toast", "reload", "help");
     private static final List<String> REC_MODES = Arrays.asList("start", "stop", "toggle");
     private static final List<String> CAM_ACTIONS = Arrays.asList("hud", "peek", "set", "front", "back", "side", "top", "orbit", "off", "on", "stop", "fov");
 
@@ -36,6 +36,7 @@ public final class AiOperatorCommand implements CommandExecutor, TabCompleter {
         String sub = args.length > 0 ? args[0].toLowerCase() : "help";
 
         switch (sub) {
+            case "ai"     -> handleAi(sender, args);
             case "status" -> handleStatus(sender);
             case "list"   -> handleList(sender);
             case "rec"    -> handleRec(sender, args);
@@ -45,6 +46,26 @@ public final class AiOperatorCommand implements CommandExecutor, TabCompleter {
             default       -> sendHelp(sender);
         }
         return true;
+    }
+
+    private void handleAi(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(plugin.getChatPrefix() + "§cЭта команда доступна только в игре.");
+            return;
+        }
+        if (!sessions.isAttached(player)) {
+            sender.sendMessage(plugin.getChatPrefix() + "§cУ вас не подключён клиентский мод " + plugin.getBrandName() + ".");
+            return;
+        }
+        if (args.length < 2) {
+            player.sendMessage(plugin.getChatPrefix() + "§eИспользование: §f/aiop ai <запрос> §7(или сразу §f.ai <запрос>§7)");
+            return;
+        }
+        String prompt = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+        com.google.gson.JsonObject pkt = new com.google.gson.JsonObject();
+        pkt.addProperty("type", "AI_PROMPT");
+        pkt.addProperty("prompt", prompt);
+        sessions.sendPacket(player, pkt);
     }
 
     private void handleStatus(CommandSender sender) {
@@ -222,6 +243,7 @@ public final class AiOperatorCommand implements CommandExecutor, TabCompleter {
 
     private void sendHelp(CommandSender sender) {
         sender.sendMessage("§5§l=== " + plugin.getBrandName() + " (Серверный плагин) ===");
+        sender.sendMessage("§d/aiop ai <запрос> §7— команда ИИ-агенту (напр. облети меня и запиши)");
         sender.sendMessage("§d/aiop status §7— проверить подключение вашего мода и OBS");
         sender.sendMessage("§d/aiop list §7— список игроков онлайн с модом и статусом [REC]");
         sender.sendMessage("§d/aiop rec [start|stop|toggle] §7— управление записью + ачивка");
