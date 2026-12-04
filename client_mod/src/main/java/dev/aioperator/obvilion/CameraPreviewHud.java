@@ -184,7 +184,7 @@ public final class CameraPreviewHud {
             };
             int y = switch (corner) {
                 case TOP_LEFT     -> MARGIN;
-                case TOP_RIGHT    -> MARGIN + 40; // отступ под Toast-ачивки в правом верхнем углу
+                case TOP_RIGHT    -> MARGIN; // вровень с миникартой у верхнего края
                 case BOTTOM_RIGHT -> Math.max(MARGIN, screenH - BOX_H - MARGIN);
             };
 
