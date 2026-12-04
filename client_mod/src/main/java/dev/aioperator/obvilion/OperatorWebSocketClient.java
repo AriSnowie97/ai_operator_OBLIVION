@@ -26,6 +26,7 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
     private WebSocket webSocket;
     private final CameraController cameraController;
     private final StringBuilder messageBuffer = new StringBuilder();
+    private boolean discardingOversized = false;
 
     private long lastTelemetryMs = 0;
 
@@ -128,6 +129,18 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+        // Cap accumulated message size (fragments are summed) so a hostile Core cannot exhaust memory
+        if (discardingOversized) {
+            if (last) discardingOversized = false;
+            return WebSocket.Listener.super.onText(webSocket, data, last);
+        }
+        if (messageBuffer.length() + data.length() > RemoteInput.MAX_WS_MESSAGE_CHARS) {
+            messageBuffer.setLength(0);
+            discardingOversized = !last;
+            AiOperatorClient.LOGGER.warn("[ИИ Оператор OBLIVION] Сообщение от Core превышает лимит {} симв. — отброшено", RemoteInput.MAX_WS_MESSAGE_CHARS);
+            webSocket.sendClose(1009, "message too big");
+            return WebSocket.Listener.super.onText(webSocket, data, last);
+        }
         messageBuffer.append(data);
         if (last) {
             String text = messageBuffer.toString();
@@ -160,9 +173,9 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
                     ObsLocalBridge.getInstance().stopRecording();
                 }
                 case "TOAST"             -> {
-                    String title = packet.has("title") ? packet.get("title").getAsString() : MinecraftBridge.BRAND_TOAST_TITLE;
-                    String subtitle = packet.has("subtitle") ? packet.get("subtitle").getAsString() : "";
-                    ToastNotifier.showCustom(title, subtitle);
+                    String title = RemoteInput.text(packet.has("title") ? packet.get("title").getAsString() : "", 48);
+                    String subtitle = RemoteInput.text(packet.has("subtitle") ? packet.get("subtitle").getAsString() : "", 80);
+                    ToastNotifier.showCustom(title.isBlank() ? MinecraftBridge.BRAND_TOAST_TITLE : title, subtitle);
                 }
                 case "PRESET_ANGLE"      -> {
                     String angle = packet.has("angle") ? packet.get("angle").getAsString().toLowerCase() : "back";
@@ -176,12 +189,12 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
                 }
                 case "PAUSE_OPERATOR"    -> cameraController.setManualOverride(true);
                 case "PEEK_CAMERA"       -> {
-                    float sec = packet.has("seconds") ? packet.get("seconds").getAsFloat() : 4.0f;
-                    cameraController.toggleOrStartPeek(sec);
+                    double secD = RemoteInput.number(packet, "seconds", 1.0, 30.0);
+                    cameraController.toggleOrStartPeek(Double.isNaN(secD) ? 4.0f : (float) secD);
                 }
                 case "AI_REPLY"          -> {
-                    String reply = packet.has("reply") ? packet.get("reply").getAsString() : "Готово!";
-                    String model = packet.has("model") ? packet.get("model").getAsString() : "";
+                    String reply = RemoteInput.text(packet.has("reply") ? packet.get("reply").getAsString() : "Готово!", 300);
+                    String model = RemoteInput.text(packet.has("model") ? packet.get("model").getAsString() : "", 64);
                     boolean ok = !packet.has("success") || packet.get("success").getAsBoolean();
                     String modelTag = !model.isBlank() ? " §8[" + model + "]§r " : " ";
                     MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + (ok ? "§f🤖" : "§c🤖") + modelTag + reply);
@@ -330,6 +343,8 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
             java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/api/ai/chat"))
                     .header("Content-Type", "application/json")
+                    // Auth is required by the Core; the token goes only to the user-configured URL
+                    .header("X-Auth-Token", activeCoreUrl.equals(config.getCoreUrl()) && config.getToken() != null ? config.getToken() : "")
                     .timeout(Duration.ofSeconds(25))
                     .POST(java.net.http.HttpRequest.BodyPublishers.ofString(gson.toJson(bodyObj)))
                     .build();
@@ -338,7 +353,7 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
                     .thenAccept(res -> {
                         try {
                             JsonObject resp = gson.fromJson(res.body(), JsonObject.class);
-                            String reply = resp != null && resp.has("reply") ? resp.get("reply").getAsString() : "Готово!";
+                            String reply = RemoteInput.text(resp != null && resp.has("reply") ? resp.get("reply").getAsString() : "Готово!", 300);
                             MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§f🤖 " + reply);
                         } catch (Exception e) {
                             MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§cОшибка ответа ИИ: HTTP " + res.statusCode());

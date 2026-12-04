@@ -1,3 +1,4 @@
+import re
 import sys
 import asyncio
 import json
@@ -11,6 +12,13 @@ from core.config import config
 from core.models import CameraPosition, CameraStatus, CameraMode, Preset, UserRole
 from core.policy_engine import policy_engine
 from core.obs_client import obs_client
+
+PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+SHADER_NAME_RE = re.compile(r"^[A-Za-z0-9 ._()+-]{1,64}$")
+MAX_PRESETS = 100
+PROTECTED_PRESETS = {"safe_spawn"}
+BROADCAST_SEND_TIMEOUT = 2.0
+MAX_ORBIT_LIFETIME_SEC = 1800.0
 
 class CameraController:
     def __init__(self):
@@ -78,14 +86,20 @@ class CameraController:
         if not self.telemetry_listeners:
             return
         payload = self.get_status().model_dump_json()
-        disconnected = set()
-        for ws in self.telemetry_listeners:
+        listeners = list(self.telemetry_listeners)
+
+        async def _send(ws):
             try:
-                await ws.send_text(payload)
+                await asyncio.wait_for(ws.send_text(payload), timeout=BROADCAST_SEND_TIMEOUT)
+                return None
             except Exception:
-                disconnected.add(ws)
-        for ws in disconnected:
-            self.telemetry_listeners.discard(ws)
+                return ws
+
+        # Concurrent, time-bounded sends: one stalled listener cannot freeze the camera loops.
+        results = await asyncio.gather(*(_send(ws) for ws in listeners))
+        for ws in results:
+            if ws is not None:
+                self.telemetry_listeners.discard(ws)
 
     async def send_to_client(self, message: Dict[str, Any]):
         if self.client_socket:
@@ -145,6 +159,8 @@ class CameraController:
         )
         if not ok:
             return {"success": False, "message": msg}
+        duration = validated_params["duration_sec"]
+        smoothing = str(smoothing)[:32]
 
         if self.orbit_task and not self.orbit_task.done():
             self.orbit_task.cancel()
@@ -193,11 +209,14 @@ class CameraController:
             "x": center_x, "y": center_y, "z": center_z,
             "radius": radius, "speed_deg_sec": speed_deg_sec, "height_offset": height_offset
         }
-        ok, msg, _ = await policy_engine.validate_action(
+        ok, msg, vp = await policy_engine.validate_action(
             caller_role, caller_id, "orbit", params, self.status.position
         )
         if not ok:
             return {"success": False, "message": msg}
+        # Use the policy-validated (clamped/bounded) values, not the raw inputs
+        center_x, center_y, center_z = vp["x"], vp["y"], vp["z"]
+        radius, speed_deg_sec, height_offset = vp["radius"], vp["speed_deg_sec"], vp["height_offset"]
 
         if self.orbit_task and not self.orbit_task.done():
             self.orbit_task.cancel()
@@ -214,7 +233,9 @@ class CameraController:
         async def _orbit_loop():
             angle_deg = 0.0
             dt = 0.05
-            while self.status.mode == CameraMode.ORBIT and not policy_engine.is_locked():
+            deadline = time.monotonic() + MAX_ORBIT_LIFETIME_SEC
+            while (self.status.mode == CameraMode.ORBIT and not policy_engine.is_locked()
+                   and time.monotonic() < deadline):
                 angle_deg = (angle_deg + speed_deg_sec * dt) % 360.0
                 rad = math.radians(angle_deg)
                 
@@ -257,6 +278,7 @@ class CameraController:
             return {"success": False, "message": msg}
 
         target_fov = val["fov"]
+        duration = val["duration_sec"]
         await self.send_to_client({"type": "SET_FOV", "fov": target_fov, "duration": duration})
         
         start_fov = self.status.position.fov
@@ -314,6 +336,16 @@ class CameraController:
         if not ok:
             return {"success": False, "message": msg}
 
+        if not isinstance(name, str) or not PRESET_NAME_RE.fullmatch(name):
+            return {"success": False, "message": "Invalid preset name (use 1-32 chars: letters, digits, _ or -)"}
+        description = str(description)[:256]
+        exists = name in config.presets
+        if exists and (caller_role == UserRole.AI_AGENT or
+                       (name in PROTECTED_PRESETS and caller_role != UserRole.ADMIN)):
+            return {"success": False, "message": f"Preset '{name}' already exists and cannot be overwritten by this role"}
+        if not exists and len(config.presets) >= MAX_PRESETS:
+            return {"success": False, "message": f"Preset limit reached ({MAX_PRESETS})"}
+
         pos = self.status.position
         new_preset = {
             "name": name,
@@ -369,6 +401,10 @@ class CameraController:
         caller_role: UserRole = UserRole.ADMIN,
         caller_id: str = "system"
     ) -> Dict[str, Any]:
+        if not isinstance(shaderpack, str) or not SHADER_NAME_RE.fullmatch(shaderpack):
+            return {"success": False, "message": "Invalid shaderpack name"}
+        if profile is not None and not re.fullmatch(r"[A-Za-z0-9 _-]{1,32}", str(profile)):
+            return {"success": False, "message": "Invalid shader profile"}
         params = {"shaderpack": shaderpack, "profile": profile}
         ok, msg, _ = await policy_engine.validate_action(caller_role, caller_id, "set_shader", params)
         if not ok:
@@ -380,6 +416,12 @@ class CameraController:
         return {"success": True, "message": f"Shaderpack switched to '{shaderpack}' ({profile})"}
 
     async def emergency_stop(self, reason: str = "Emergency stop activated", caller_role: UserRole = UserRole.STREAMER, caller_id: str = "system") -> Dict[str, Any]:
+        reason = str(reason)[:200]
+        if caller_role == UserRole.AI_AGENT:
+            # Human stop-crane always works; the AI may only trigger it if policy explicitly allows
+            ok, msg, _ = await policy_engine.validate_action(caller_role, caller_id, "emergency_stop", {"reason": reason})
+            if not ok:
+                return {"success": False, "message": msg}
         policy_engine.trigger_emergency_stop(reason)
         if self.orbit_task and not self.orbit_task.done():
             self.orbit_task.cancel()

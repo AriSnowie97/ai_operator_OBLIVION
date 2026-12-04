@@ -33,6 +33,7 @@ public class AiOperatorClient implements ClientModInitializer {
         // 1. Читаем конфиг и запускаем WebSocket клиент к Core-серверу
         OperatorConfig config = OperatorConfig.load();
         ToastNotifier.setEnabled(config.isShowToasts());
+        ObsLocalBridge.getInstance().setPassword(config.getObsPassword());
         wsClient = new OperatorWebSocketClient(config);
         wsClient.connect();
 

@@ -1,5 +1,7 @@
 import os
+import re
 import json
+import time
 import hmac
 import math
 import asyncio
@@ -9,10 +11,11 @@ from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Body, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
-from core.config import config
+from core.config import config, _running_in_container
 from core.models import UserRole, CameraStatus
 from core.camera_controller import camera_controller
 from core.policy_engine import policy_engine
@@ -49,6 +52,56 @@ app.add_middleware(
 
 MAX_WS_MESSAGE = 64 * 1024
 MAX_PROMPT_LEN = 2000
+MAX_TELEMETRY_LISTENERS = int(os.getenv("MAX_TELEMETRY_LISTENERS", "20"))
+MAX_CONCURRENT_AI_TASKS = 3
+PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def _build_allowed_hosts() -> list:
+    explicit = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()]
+    if explicit:
+        return explicit
+    hosts = ["localhost", "127.0.0.1", "[::1]", "testserver"]
+    public = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    if public:
+        hosts.append(public)
+    elif _running_in_container():
+        return ["*"]  # behind a platform proxy with unknown hostname; set ALLOWED_HOSTS to tighten
+    return hosts
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=_build_allowed_hosts())
+
+
+class IpRateLimiter:
+    """Sliding-window per-IP limiter with bounded memory."""
+
+    def __init__(self, max_keys: int = 4096):
+        self.hits: Dict[str, list] = {}
+        self.max_keys = max_keys
+
+    def allow(self, key: str, limit: int, window: float) -> bool:
+        now = time.monotonic()
+        if key not in self.hits and len(self.hits) >= self.max_keys:
+            for k in [k for k, v in self.hits.items() if not v or now - v[-1] > window]:
+                del self.hits[k]
+            if len(self.hits) >= self.max_keys:
+                del self.hits[next(iter(self.hits))]
+        q = [t for t in self.hits.get(key, []) if now - t < window]
+        if len(q) >= limit:
+            self.hits[key] = q
+            return False
+        q.append(now)
+        self.hits[key] = q
+        return True
+
+
+ip_limiter = IpRateLimiter()
+_active_ai_tasks = 0
+
+
+def client_ip(conn) -> str:
+    return conn.client.host if conn.client else "unknown"
 
 
 @app.middleware("http")
@@ -184,7 +237,9 @@ async def apply_preset(
     x_role: Optional[str] = Header("streamer", alias="X-Role")
 ):
     role = get_user_role(x_token, x_role)
-    name = str(body.get("name", ""))[:64]
+    name = str(body.get("name", ""))
+    if not PRESET_NAME_RE.fullmatch(name):
+        raise HTTPException(status_code=400, detail="Invalid preset name")
     duration = num(body.get("duration"), 1.5, 0.05, 60)
     result = await camera_controller.apply_preset(
         name=name,
@@ -203,7 +258,9 @@ async def save_preset(
     x_role: Optional[str] = Header("streamer", alias="X-Role")
 ):
     role = get_user_role(x_token, x_role)
-    name = str(body.get("name", ""))[:64]
+    name = str(body.get("name", ""))
+    if not PRESET_NAME_RE.fullmatch(name):
+        raise HTTPException(status_code=400, detail="Invalid preset name (1-32 chars: letters, digits, _ or -)")
     description = str(body.get("description", ""))[:256]
     result = await camera_controller.save_preset(
         name=name,
@@ -233,6 +290,24 @@ async def stop_recording(
 ):
     role = get_user_role(x_token, x_role)
     result = await camera_controller.stop_recording(caller_role=role, caller_id=f"web_{role.value}")
+    if not result.get("success"):
+        raise HTTPException(status_code=400, detail=result.get("message"))
+    return result
+
+@app.post("/api/shaders")
+async def set_shader(
+    body: Dict[str, Any] = Body(...),
+    x_token: Optional[str] = Header(None, alias="X-Auth-Token"),
+    x_role: Optional[str] = Header("streamer", alias="X-Role")
+):
+    require_auth(x_token)
+    role = get_user_role(x_token, x_role)
+    result = await camera_controller.set_shader(
+        shaderpack=str(body.get("shaderpack", ""))[:64],
+        profile=str(body.get("profile", "High"))[:32],
+        caller_role=role,
+        caller_id=f"web_{role.value}"
+    )
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("message"))
     return result
@@ -300,10 +375,13 @@ async def set_ai_model(
 
 @app.post("/api/ai/chat")
 async def ai_chat(
+    request: Request,
     body: Dict[str, Any] = Body(...),
     x_token: Optional[str] = Header(None, alias="X-Auth-Token")
 ):
     require_auth(x_token)
+    if not ip_limiter.allow(f"ai:{client_ip(request)}", 10, 60.0):
+        raise HTTPException(status_code=429, detail="Too many AI requests, slow down")
     prompt = str(body.get("prompt", "")).strip()[:MAX_PROMPT_LEN]
     player = str(body["player"])[:32] if body.get("player") else None
     source = "web"
@@ -322,13 +400,22 @@ async def websocket_telemetry(websocket: WebSocket):
     if not token_valid(websocket.headers.get("x-auth-token") or websocket.query_params.get("token")):
         await websocket.close(code=1008)
         return
+    if len(camera_controller.telemetry_listeners) >= MAX_TELEMETRY_LISTENERS:
+        await websocket.close(code=1013)  # try again later
+        return
     await websocket.accept()
     await camera_controller.register_telemetry_listener(websocket)
+    ip = client_ip(websocket)
     try:
         await websocket.send_text(camera_controller.get_status().model_dump_json())
         while True:
-            await websocket.receive_text()
+            msg = await websocket.receive_text()
+            if len(msg) > 1024 or not ip_limiter.allow(f"wst:{ip}", 60, 10.0):
+                await websocket.close(code=1008)
+                break
     except WebSocketDisconnect:
+        pass
+    finally:
         await camera_controller.unregister_telemetry_listener(websocket)
 
 @app.websocket("/ws/client")
@@ -338,11 +425,15 @@ async def websocket_minecraft_client(websocket: WebSocket):
         return
     await websocket.accept()
     await camera_controller.register_client(websocket)
+    ip = client_ip(websocket)
     try:
         while True:
             data_raw = await websocket.receive_text()
             if len(data_raw) > MAX_WS_MESSAGE:
                 await websocket.close(code=1009)
+                break
+            if not ip_limiter.allow(f"wsc:{ip}", 200, 10.0):
+                await websocket.close(code=1008)  # message flood
                 break
             try:
                 pkt = json.loads(data_raw)
@@ -384,18 +475,28 @@ async def websocket_minecraft_client(websocket: WebSocket):
                     prompt_text = str(pkt.get("prompt", "")).strip()[:MAX_PROMPT_LEN]
                     player_name = str(pkt["player"])[:32] if pkt.get("player") else None
                     async def _run_ai_and_reply(p_text: str, p_name: Optional[str]):
-                        res = await ai_director.chat(prompt=p_text, player_name=p_name, source="minecraft")
-                        await camera_controller.send_to_client({
-                            "type": "AI_REPLY",
-                            "success": res.get("success", False),
-                            "reply": res.get("reply", ""),
-                            "model": res.get("model", ""),
-                            "actions": [a.get("tool") for a in (res.get("actions") or [])],
-                        })
+                        global _active_ai_tasks
+                        try:
+                            res = await ai_director.chat(prompt=p_text, player_name=p_name, source="minecraft")
+                            await camera_controller.send_to_client({
+                                "type": "AI_REPLY",
+                                "success": res.get("success", False),
+                                "reply": res.get("reply", ""),
+                                "model": res.get("model", ""),
+                                "actions": [a.get("tool") for a in (res.get("actions") or [])],
+                            })
+                        finally:
+                            _active_ai_tasks -= 1
+                    if not prompt_text or _active_ai_tasks >= MAX_CONCURRENT_AI_TASKS \
+                            or not ip_limiter.allow(f"ai:{ip}", 10, 60.0):
+                        continue
+                    _active_ai_tasks += 1
                     asyncio.create_task(_run_ai_and_reply(prompt_text, player_name))
             except Exception as e:
                 print(f"[WS Client] Error handling packet: {type(e).__name__}")
     except WebSocketDisconnect:
+        pass
+    finally:
         await camera_controller.unregister_client(websocket)
 
 if WEB_DIR.exists():

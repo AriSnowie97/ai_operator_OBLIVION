@@ -10,6 +10,8 @@ commands:
   aiop:
     description: "Управление системой ИИ Оператор OBLIVION"
     usage: "/aiop <status|list|rec|cam|toast|reload|help>"
+    permission: aioperator.use
+    permission-message: "§cНедостаточно прав (требуется aioperator.use)."
     aliases:
       - aioperator
       - oblivioncam

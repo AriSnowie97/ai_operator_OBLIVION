@@ -121,6 +121,8 @@ public class InGameCommandHandler {
                 float sec = 4.0f;
                 if (parts.length > 1) {
                     try { sec = Float.parseFloat(parts[1]); } catch (Exception ignored) {}
+                    if (!Float.isFinite(sec)) sec = 4.0f;
+                    sec = Math.max(1.0f, Math.min(30.0f, sec));
                 }
                 boolean started = cameraController.toggleOrStartPeek(sec);
                 if (started) {
@@ -224,6 +226,13 @@ public class InGameCommandHandler {
                         double z = Double.parseDouble(parts[3]);
                         float pitch = parts.length >= 5 ? Float.parseFloat(parts[4]) : 0f;
                         float yaw = parts.length >= 6 ? Float.parseFloat(parts[5]) : 0f;
+                        if (!RemoteInput.inRange(x, -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD)
+                                || !RemoteInput.inRange(y, -4096, 4096)
+                                || !RemoteInput.inRange(z, -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD)
+                                || !RemoteInput.inRange(pitch, -90, 90) || !Float.isFinite(yaw)) {
+                            MinecraftBridge.printChatMessage("§cНекорректные координаты (допустимы конечные числа в пределах мира)");
+                            break;
+                        }
                         cameraController.moveToPosition(x, y, z, pitch, yaw, 1.5f);
                         MinecraftBridge.printChatMessage(prefix + "§a🚀 Камера летит к (" + Math.round(x) + ", " + Math.round(y) + ", " + Math.round(z) + ")");
                     } catch (Exception e) {
@@ -235,7 +244,11 @@ public class InGameCommandHandler {
             }
             case "save" -> {
                 if (parts.length >= 2) {
-                    String name = parts[1].toLowerCase();
+                    String name = RemoteInput.text(parts[1].toLowerCase(), 32);
+                    if (name.isBlank() || (savedWaypoints.size() >= 50 && !savedWaypoints.containsKey(name))) {
+                        MinecraftBridge.printChatMessage("§cНекорректное имя точки или достигнут лимит (50)");
+                        break;
+                    }
                     double[] pos = cameraController.getCurrentPosition();
                     float[] rot = cameraController.getCurrentRotation();
                     savedWaypoints.put(name, new double[]{pos[0], pos[1], pos[2], rot[0], rot[1]});
@@ -281,6 +294,8 @@ public class InGameCommandHandler {
                 double radius = 10.0;
                 if (parts.length > 1) {
                     try { radius = Double.parseDouble(parts[1]); } catch (Exception ignored) {}
+                    if (!Double.isFinite(radius)) radius = 10.0;
+                    radius = Math.max(1.0, Math.min(200.0, radius));
                 }
                 JsonObject pkt = new JsonObject();
                 JsonArray arr = new JsonArray();
@@ -302,7 +317,7 @@ public class InGameCommandHandler {
             case "fov" -> {
                 if (parts.length > 1) {
                     try {
-                        int fov = Integer.parseInt(parts[1]);
+                        int fov = Math.max(30, Math.min(110, Integer.parseInt(parts[1])));
                         MinecraftBridge.setFov(fov);
                         MinecraftBridge.printChatMessage(prefix + "§d🔍 FOV установлен на " + fov + "°");
                     } catch (Exception e) {

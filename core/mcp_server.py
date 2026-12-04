@@ -9,6 +9,7 @@ import asyncio
 import urllib.request
 import urllib.error
 from typing import Optional, Dict, Any
+from urllib.parse import urlparse
 
 from mcp.server.mcpserver import MCPServer
 from core.models import UserRole
@@ -21,10 +22,33 @@ mcp = MCPServer(
     description="MCP server controlling a virtual Minecraft cinematic camera operator with Iris shaders, OBS recording, and rate limiting."
 )
 
-CORE_API_URL = os.getenv("CORE_API_URL", "https://aioperatoroblivion-production.up.railway.app")
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def validate_core_url(url: str) -> str:
+    """Return the normalised URL if the secret token may be sent to it, else ''.
+    Plain http is accepted only for loopback hosts; anything else must be https."""
+    try:
+        u = urlparse((url or "").strip())
+    except ValueError:
+        return ""
+    if not u.hostname or u.username or u.password:
+        return ""
+    if u.scheme == "https" or (u.scheme == "http" and u.hostname in _LOCAL_HOSTS):
+        return url.strip().rstrip("/")
+    return ""
+
+
+CORE_API_URL = validate_core_url(os.getenv("CORE_API_URL", "https://aioperatoroblivion-production.up.railway.app"))
+if not CORE_API_URL:
+    print("[MCP] CORE_API_URL must be https:// (http only for localhost) - remote Core disabled, using local engine.",
+          file=sys.stderr)
 
 
 def _call_api_sync(method: str, endpoint: str, data: Optional[Dict[str, Any]] = None) -> Optional[Any]:
+    """Returns the Core's JSON, a denial dict for HTTP 4xx, or None if the Core is unreachable (5xx/network)."""
+    if not CORE_API_URL:
+        return None
     url = f"{CORE_API_URL}{endpoint}"
     headers = {
         "Content-Type": "application/json",
@@ -37,6 +61,16 @@ def _call_api_sync(method: str, endpoint: str, data: Optional[Dict[str, Any]] = 
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             content = resp.read().decode("utf-8")
             return json.loads(content) if content else {"success": True}
+    except urllib.error.HTTPError as e:
+        if 400 <= e.code < 500:
+            # The Core explicitly refused: surface that instead of re-running the action on the local engine.
+            try:
+                detail = json.loads(e.read().decode("utf-8", errors="replace")).get("detail")
+            except Exception:
+                detail = None
+            return {"success": False, "denied": True, "status": e.code,
+                    "message": str(detail or f"Core API rejected the request (HTTP {e.code})")}
+        return None
     except Exception:
         return None
 

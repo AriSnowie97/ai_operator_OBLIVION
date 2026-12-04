@@ -28,6 +28,19 @@ public class ObsLocalBridge implements WebSocket.Listener {
     private final AtomicBoolean recording = new AtomicBoolean(false);
     private volatile long recordingStartMs = 0L;
     private final StringBuilder messageBuffer = new StringBuilder();
+    private volatile String password = "";
+
+    public void setPassword(String password) {
+        this.password = password == null ? "" : password;
+    }
+
+    /** OBS WebSocket v5: base64(sha256(base64(sha256(password + salt)) + challenge)). */
+    static String computeAuth(String password, String salt, String challenge) throws java.security.NoSuchAlgorithmException {
+        java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+        java.util.Base64.Encoder b64 = java.util.Base64.getEncoder();
+        String secret = b64.encodeToString(sha.digest((password + salt).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        return b64.encodeToString(sha.digest((secret + challenge).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
 
     private ObsLocalBridge() {
         this.httpClient = HttpClient.newBuilder()
@@ -67,6 +80,11 @@ public class ObsLocalBridge implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+        if (messageBuffer.length() + data.length() > RemoteInput.MAX_WS_MESSAGE_CHARS) {
+            messageBuffer.setLength(0);
+            webSocket.sendClose(1009, "message too big");
+            return null;
+        }
         messageBuffer.append(data);
         if (last) {
             String fullMessage = messageBuffer.toString();
@@ -87,6 +105,21 @@ public class ObsLocalBridge implements WebSocket.Listener {
                 JsonObject d = new JsonObject();
                 d.addProperty("rpcVersion", 1);
                 d.addProperty("eventSubscriptions", 33); // General + Outputs
+
+                JsonObject hello = json.getAsJsonObject("d");
+                if (hello != null && hello.has("authentication") && hello.get("authentication").isJsonObject()) {
+                    JsonObject auth = hello.getAsJsonObject("authentication");
+                    if (password.isEmpty()) {
+                        AiOperatorClient.LOGGER.warn("[OBS Bridge] OBS требует пароль: задайте obs.password в aioperator.properties");
+                    } else if (auth.has("challenge") && auth.has("salt")) {
+                        try {
+                            d.addProperty("authentication", computeAuth(password,
+                                    auth.get("salt").getAsString(), auth.get("challenge").getAsString()));
+                        } catch (Exception e) {
+                            AiOperatorClient.LOGGER.warn("[OBS Bridge] Ошибка аутентификации OBS: {}", e.getMessage());
+                        }
+                    }
+                }
 
                 JsonObject identify = new JsonObject();
                 identify.addProperty("op", 1);

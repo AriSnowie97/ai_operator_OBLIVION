@@ -26,9 +26,19 @@ public class OperatorConfig {
     private final boolean autoCoreFromServer;
     private final boolean showToasts;
     private final boolean showPreviewHud;
+    private final boolean allowServerRecording;
+    private final boolean allowServerAiPrompt;
+    private final boolean allowServerCameraCommands;
+    private final String obsPassword;
 
     private OperatorConfig(String coreUrl, String token, int telemetryIntervalMs,
-                           boolean autoCoreFromServer, boolean showToasts, boolean showPreviewHud) {
+                           boolean autoCoreFromServer, boolean showToasts, boolean showPreviewHud,
+                           boolean allowServerRecording, boolean allowServerAiPrompt,
+                           boolean allowServerCameraCommands, String obsPassword) {
+        this.allowServerRecording = allowServerRecording;
+        this.allowServerAiPrompt = allowServerAiPrompt;
+        this.allowServerCameraCommands = allowServerCameraCommands;
+        this.obsPassword = obsPassword;
         this.coreUrl = coreUrl;
         this.token = token;
         this.telemetryIntervalMs = telemetryIntervalMs;
@@ -65,7 +75,14 @@ public class OperatorConfig {
         boolean showToasts = Boolean.parseBoolean(props.getProperty("ui.show_toasts", "true"));
         boolean showPreviewHud = Boolean.parseBoolean(props.getProperty("ui.show_preview_hud", "true"));
 
-        return new OperatorConfig(url, token, interval, autoFromServer, showToasts, showPreviewHud);
+        // Privileged packets from the *server plugin* are OFF unless the player explicitly opts in.
+        boolean allowRec = Boolean.parseBoolean(props.getProperty("server.allow_recording_control", "false"));
+        boolean allowAi = Boolean.parseBoolean(props.getProperty("server.allow_ai_prompt", "false"));
+        boolean allowCam = Boolean.parseBoolean(props.getProperty("server.allow_camera_commands", "false"));
+        String obsPass = props.getProperty("obs.password", "");
+
+        return new OperatorConfig(url, token, interval, autoFromServer, showToasts, showPreviewHud,
+                allowRec, allowAi, allowCam, obsPass);
     }
 
     private static void createDefault(Path configFile) {
@@ -88,6 +105,14 @@ public class OperatorConfig {
 
                 # Интервал отправки телеметрии в миллисекундах
                 telemetry.interval_ms=50
+
+                # Привилегированные команды от серверного плагина (по умолчанию ВЫКЛЮЧЕНЫ, включайте только для доверенных серверов)
+                server.allow_recording_control=false
+                server.allow_ai_prompt=false
+                server.allow_camera_commands=false
+
+                # Пароль локального OBS WebSocket v5 (если включена аутентификация в OBS)
+                obs.password=
                 """;
         try {
             Files.createDirectories(configFile.getParent());
@@ -103,4 +128,8 @@ public class OperatorConfig {
     public boolean isAutoCoreFromServer()  { return autoCoreFromServer; }
     public boolean isShowToasts()          { return showToasts; }
     public boolean isShowPreviewHud()      { return showPreviewHud; }
+    public boolean isAllowServerRecording()      { return allowServerRecording; }
+    public boolean isAllowServerAiPrompt()       { return allowServerAiPrompt; }
+    public boolean isAllowServerCameraCommands() { return allowServerCameraCommands; }
+    public String getObsPassword()               { return obsPassword; }
 }

@@ -82,13 +82,25 @@ public class CameraController {
             AiOperatorClient.LOGGER.info("[Camera] MOVE отклонен: включен ручной режим игрока (.cam off)");
             return;
         }
-        targetX = packet.get("x").getAsDouble();
-        targetY = packet.get("y").getAsDouble();
-        targetZ = packet.get("z").getAsDouble();
-        targetPitch = packet.has("pitch") ? packet.get("pitch").getAsFloat() : currentPitch;
-        targetYaw   = packet.has("yaw")   ? packet.get("yaw").getAsFloat()   : currentYaw;
-        float duration = packet.has("duration") ? packet.get("duration").getAsFloat() : 2.0f;
-        smoothing = packet.has("smoothing") ? packet.get("smoothing").getAsString() : "cinematic";
+        // All numbers come from the network: require finite values within sane ranges
+        double nx = RemoteInput.number(packet, "x", -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD);
+        double ny = RemoteInput.number(packet, "y", -4096, 4096);
+        double nz = RemoteInput.number(packet, "z", -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD);
+        if (Double.isNaN(nx) || Double.isNaN(ny) || Double.isNaN(nz)) {
+            AiOperatorClient.LOGGER.warn("[Camera] MOVE отклонён: некорректные координаты");
+            return;
+        }
+        double np = RemoteInput.number(packet, "pitch", -90, 90);
+        double nyaw = RemoteInput.number(packet, "yaw", -36000, 36000);
+        double nd = RemoteInput.number(packet, "duration", 0.0, 60.0);
+        targetX = nx;
+        targetY = ny;
+        targetZ = nz;
+        targetPitch = Double.isNaN(np) ? currentPitch : (float) np;
+        targetYaw   = Double.isNaN(nyaw) ? currentYaw : (float) nyaw;
+        float duration = Double.isNaN(nd) ? 2.0f : (float) nd;
+        smoothing = packet.has("smoothing") && packet.get("smoothing").isJsonPrimitive()
+                ? RemoteInput.text(packet.get("smoothing").getAsString(), 32) : "cinematic";
 
         if (startX == 0 && startY == 0 && startZ == 0) {
             double[] playerPos = MinecraftBridge.getPlayerPos();
@@ -116,23 +128,35 @@ public class CameraController {
             AiOperatorClient.LOGGER.info("[Camera] ORBIT отклонен: включен ручной режим игрока (.cam off)");
             return;
         }
+        double cx = orbitCenterX, cy = orbitCenterY, cz = orbitCenterZ;
         if (packet.has("center")) {
             var centerElem = packet.get("center");
-            if (centerElem.isJsonArray()) {
+            if (centerElem.isJsonArray() && centerElem.getAsJsonArray().size() >= 3) {
                 var arr = centerElem.getAsJsonArray();
-                orbitCenterX = arr.get(0).getAsDouble();
-                orbitCenterY = arr.get(1).getAsDouble();
-                orbitCenterZ = arr.get(2).getAsDouble();
+                cx = RemoteInput.number(arr.get(0), -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD);
+                cy = RemoteInput.number(arr.get(1), -4096, 4096);
+                cz = RemoteInput.number(arr.get(2), -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD);
             } else if (centerElem.isJsonObject()) {
                 var obj = centerElem.getAsJsonObject();
-                orbitCenterX = obj.get("x").getAsDouble();
-                orbitCenterY = obj.get("y").getAsDouble();
-                orbitCenterZ = obj.get("z").getAsDouble();
+                cx = RemoteInput.number(obj, "x", -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD);
+                cy = RemoteInput.number(obj, "y", -4096, 4096);
+                cz = RemoteInput.number(obj, "z", -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD);
+            } else {
+                cx = Double.NaN;
             }
         }
-        orbitRadius = packet.has("radius") ? packet.get("radius").getAsDouble() : 20.0;
-        orbitSpeed  = packet.has("speed")  ? packet.get("speed").getAsDouble()  : 15.0;
-        orbitHeight = packet.has("height") ? packet.get("height").getAsDouble() : 5.0;
+        double r = packet.has("radius") ? RemoteInput.number(packet, "radius", 0.5, 500) : 20.0;
+        double sp = packet.has("speed") ? RemoteInput.number(packet, "speed", -360, 360) : 15.0;
+        double h = packet.has("height") ? RemoteInput.number(packet, "height", -500, 500) : 5.0;
+        if (Double.isNaN(cx) || Double.isNaN(cy) || Double.isNaN(cz)
+                || Double.isNaN(r) || Double.isNaN(sp) || Double.isNaN(h)) {
+            AiOperatorClient.LOGGER.warn("[Camera] ORBIT отклонён: некорректные параметры");
+            return;
+        }
+        orbitCenterX = cx; orbitCenterY = cy; orbitCenterZ = cz;
+        orbitRadius = r;
+        orbitSpeed  = sp;
+        orbitHeight = h;
 
         orbitAngle = Math.toDegrees(Math.atan2(currentZ - orbitCenterZ, currentX - orbitCenterX));
         isOrbiting = true;
@@ -211,6 +235,15 @@ public class CameraController {
     }
 
     public void moveToPosition(double x, double y, double z, float pitch, float yaw, float durationSec) {
+        if (!RemoteInput.inRange(x, -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD)
+                || !RemoteInput.inRange(y, -4096, 4096)
+                || !RemoteInput.inRange(z, -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD)
+                || !Float.isFinite(pitch) || !Float.isFinite(yaw)) {
+            AiOperatorClient.LOGGER.warn("[Camera] moveToPosition отклонён: некорректные координаты");
+            return;
+        }
+        pitch = Math.max(-90f, Math.min(90f, pitch));
+        durationSec = Float.isFinite(durationSec) ? Math.max(0.05f, Math.min(60f, durationSec)) : 2.0f;
         targetX = x;
         targetY = y;
         targetZ = z;
@@ -263,16 +296,23 @@ public class CameraController {
     }
 
     public void handleSetFov(JsonObject packet) {
-        float fov = packet.get("fov").getAsFloat();
-        if (!Float.isFinite(fov)) return;
+        double fovD = RemoteInput.number(packet, "fov", 1, 360);
+        if (Double.isNaN(fovD)) return;
+        float fov = (float) fovD;
         fov = Math.max(30f, Math.min(110f, fov));
         MinecraftBridge.setFov((int) fov);
         AiOperatorClient.LOGGER.info("[Camera] SET_FOV → {}°", fov);
     }
 
     public void handleSetShader(JsonObject packet) {
-        String shaderpack = packet.has("shaderpack") ? packet.get("shaderpack").getAsString() : "none";
-        String profile    = packet.has("profile")    ? packet.get("profile").getAsString()    : "Medium";
+        String shaderpack = packet.has("shaderpack") && packet.get("shaderpack").isJsonPrimitive()
+                ? packet.get("shaderpack").getAsString() : "none";
+        String profile    = packet.has("profile") && packet.get("profile").isJsonPrimitive()
+                ? RemoteInput.text(packet.get("profile").getAsString(), 32) : "Medium";
+        if (!RemoteInput.validShaderpack(shaderpack)) {
+            AiOperatorClient.LOGGER.warn("[Camera] SET_SHADER отклонён: недопустимое имя шейдерпака");
+            return;
+        }
 
         MinecraftBridge.execute(() -> {
             try {
@@ -365,7 +405,7 @@ public class CameraController {
         }
         double[] pos = getPreviewPosition();
         float[] rot = getPreviewRotation();
-        float clampedSec = Math.max(1.0f, Math.min(30.0f, durationSec));
+        float clampedSec = Float.isFinite(durationSec) ? Math.max(1.0f, Math.min(30.0f, durationSec)) : 4.0f;
 
         peekPrevManualOverride = manualOverride;
         peekPrevFreecam = freecamActive;

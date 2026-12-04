@@ -57,7 +57,7 @@ async def run_tests():
     assert status.position.x == 150.0, f"Expected X=150.0, got {status.position.x}"
     print("[CameraController] Movement and position updating verified.")
 
-    res_preset = await camera_controller.apply_preset("safe_spawn", duration=0.1)
+    res_preset = await camera_controller.apply_preset("safe_spawn", duration=1.5)  # >=1s glide: instant 250m jumps are on a 3s cooldown
     assert res_preset["success"], f"Preset application failed: {res_preset}"
     print("[CameraController] Presets application verified.")
 

@@ -24,6 +24,24 @@ public final class PluginMessageBridge implements PluginMessageListener, Listene
     private final OperatorSessionManager sessions;
     private final Gson gson = new Gson();
 
+    /** Per-player packet budget: at most MAX_PACKETS per WINDOW_MS; extras are dropped. */
+    private static final int MAX_PACKETS = 20;
+    private static final long WINDOW_MS = 1000L;
+    private static final int MAX_PACKET_BYTES = 8192;
+    private final java.util.Map<java.util.UUID, long[]> rate = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private boolean allowPacket(java.util.UUID id) {
+        long now = System.currentTimeMillis();
+        long[] st = rate.computeIfAbsent(id, k -> new long[]{now, 0});
+        synchronized (st) {
+            if (now - st[0] >= WINDOW_MS) {
+                st[0] = now;
+                st[1] = 0;
+            }
+            return ++st[1] <= MAX_PACKETS;
+        }
+    }
+
     public PluginMessageBridge(AiOperatorPlugin plugin, OperatorSessionManager sessions) {
         this.plugin = plugin;
         this.sessions = sessions;
@@ -48,13 +66,18 @@ public final class PluginMessageBridge implements PluginMessageListener, Listene
 
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
+        rate.remove(event.getPlayer().getUniqueId());
         sessions.detachPlayer(event.getPlayer().getUniqueId());
     }
 
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] message) {
-        if (!AiOperatorPlugin.CHANNEL.equals(channel) || message == null || message.length == 0) {
+        if (!AiOperatorPlugin.CHANNEL.equals(channel) || message == null || message.length == 0
+                || message.length > MAX_PACKET_BYTES) {
             return;
+        }
+        if (!allowPacket(player.getUniqueId())) {
+            return; // flood protection: silently drop
         }
         if (plugin.isRequireUsePermission() && !player.hasPermission("aioperator.use")) {
             return;

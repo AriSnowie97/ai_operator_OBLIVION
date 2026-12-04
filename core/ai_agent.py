@@ -3,15 +3,17 @@ import json
 import time
 import asyncio
 import re
+import math
 import urllib.request
 import urllib.error
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.config import config
 from core.models import UserRole
 from core.camera_controller import camera_controller
-from core.audit_logger import audit_logger
+from core.policy_engine import policy_engine
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT_DIR / ".env"
@@ -246,7 +248,10 @@ class AiDirectorAgent:
     """
 
     def __init__(self):
-        self._history: List[Dict[str, Any]] = []
+        # Conversation history is kept per (source, player) so one user's prompts (or injected
+        # text) never leak into another user's context. Bounded to avoid unbounded growth.
+        self._histories: "OrderedDict[str, List[Dict[str, Any]]]" = OrderedDict()
+        self._max_histories = 64
         self._max_history_turns = 12
         self._selected_model: str = "auto"
         self._last_used_model: str = PRIORITY_MODELS[0]
@@ -362,11 +367,21 @@ class AiDirectorAgent:
             "selected_model": self._selected_model,
             "model": self._last_used_model if self._selected_model == "auto" else self._selected_model,
             "models_count": len(self._discovered_models) or len(PRIORITY_MODELS),
-            "history_length": len(self._history),
+            "history_length": sum(len(h) for h in self._histories.values()),
         }
 
     def clear_history(self):
-        self._history.clear()
+        self._histories.clear()
+
+    def _get_history(self, key: str) -> List[Dict[str, Any]]:
+        hist = self._histories.get(key)
+        if hist is None:
+            hist = self._histories[key] = []
+            while len(self._histories) > self._max_histories:
+                self._histories.popitem(last=False)
+        else:
+            self._histories.move_to_end(key)
+        return hist
 
     def _get_candidate_chain(self, override_model: Optional[str] = None) -> List[str]:
         all_discovered = [m["id"] for m in self.discover_models_sync()]
@@ -480,17 +495,46 @@ class AiDirectorAgent:
 
         return None, last_err, "", tried
 
+    @staticmethod
+    def _f(args: Dict[str, Any], key: str, default: float) -> float:
+        """Parse a tool-call float; model output is untrusted. Raises ValueError on garbage/NaN/inf."""
+        val = args.get(key)
+        if val is None:
+            return default
+        f = float(val)
+        if not math.isfinite(f):
+            raise ValueError(f"non-finite {key}")
+        return f
+
+    @staticmethod
+    def _sanitize_text(text: Any, max_len: int) -> str:
+        """Strip Minecraft formatting codes (section sign) and control chars from model-supplied text."""
+        t = re.sub(r"[\u00a7\u0000-\u001f\u007f-\u009f]", "", str(text or ""))
+        return t.strip()[:max_len]
+
+    async def _policy_gate(self, action: str, params: Dict[str, Any], caller_id: str) -> Optional[Dict[str, Any]]:
+        ok, msg, _ = await policy_engine.validate_action(UserRole.AI_AGENT, caller_id, action, params)
+        return None if ok else {"success": False, "message": msg}
+
     async def _execute_tool(self, name: str, args: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-        args = args or {}
+        if not isinstance(args, dict):
+            args = {}
+        try:
+            return await self._execute_tool_inner(name, args, caller_id)
+        except (ValueError, TypeError, OverflowError):
+            return {"success": False, "message": f"Некорректные аргументы инструмента {name}"}
+
+    async def _execute_tool_inner(self, name: str, args: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+        f = self._f
         if name == "move_camera":
             return await camera_controller.move_camera(
-                x=float(args.get("x", 0.0)),
-                y=float(args.get("y", 100.0)),
-                z=float(args.get("z", 0.0)),
-                pitch=float(args["pitch"]) if args.get("pitch") is not None else None,
-                yaw=float(args["yaw"]) if args.get("yaw") is not None else None,
-                duration=float(args.get("duration", 2.0)),
-                smoothing=str(args.get("smoothing", "cinematic")),
+                x=f(args, "x", 0.0),
+                y=f(args, "y", 100.0),
+                z=f(args, "z", 0.0),
+                pitch=f(args, "pitch", 0.0) if args.get("pitch") is not None else None,
+                yaw=f(args, "yaw", 0.0) if args.get("yaw") is not None else None,
+                duration=f(args, "duration", 2.0),
+                smoothing=str(args.get("smoothing", "cinematic"))[:32],
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
@@ -501,21 +545,21 @@ class AiDirectorAgent:
                 center_x=px,
                 center_y=py,
                 center_z=pz,
-                radius=float(args.get("radius", 10.0)),
-                speed_deg_sec=float(args.get("speed", 15.0)),
-                height_offset=float(args.get("height", 3.5)),
+                radius=f(args, "radius", 10.0),
+                speed_deg_sec=f(args, "speed", 15.0),
+                height_offset=f(args, "height", 3.5),
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
 
         if name == "orbit_point":
             return await camera_controller.start_orbit(
-                center_x=float(args.get("center_x", 0.0)),
-                center_y=float(args.get("center_y", 100.0)),
-                center_z=float(args.get("center_z", 0.0)),
-                radius=float(args.get("radius", 15.0)),
-                speed_deg_sec=float(args.get("speed", 15.0)),
-                height_offset=float(args.get("height", 5.0)),
+                center_x=f(args, "center_x", 0.0),
+                center_y=f(args, "center_y", 100.0),
+                center_z=f(args, "center_z", 0.0),
+                radius=f(args, "radius", 15.0),
+                speed_deg_sec=f(args, "speed", 15.0),
+                height_offset=f(args, "height", 5.0),
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
@@ -524,14 +568,16 @@ class AiDirectorAgent:
             angle = str(args.get("angle", "back")).lower()
             if angle not in ("front", "back", "side", "top"):
                 angle = "back"
+            denied = await self._policy_gate("camera_preset_angle", {"angle": angle}, caller_id)
+            if denied:
+                return denied
             await camera_controller.send_to_client({"type": "PRESET_ANGLE", "angle": angle})
-            await audit_logger.log(UserRole.AI_AGENT.value, caller_id, "camera_preset_angle", {"angle": angle}, status="allowed")
             return {"success": True, "message": f"Ракурс '{angle}' активирован"}
 
         if name == "set_fov":
             return await camera_controller.set_fov(
-                fov=float(args.get("fov", 70.0)),
-                duration=float(args.get("duration", 0.8)),
+                fov=f(args, "fov", 70.0),
+                duration=f(args, "duration", 0.8),
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
@@ -544,42 +590,54 @@ class AiDirectorAgent:
 
         if name == "apply_preset":
             return await camera_controller.apply_preset(
-                name=str(args.get("name", "")),
-                duration=float(args.get("duration", 2.0)),
+                name=str(args.get("name", ""))[:64],
+                duration=f(args, "duration", 2.0),
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
 
         if name == "save_preset":
+            # camera_controller.save_preset refuses to overwrite existing presets for the AI role
             return await camera_controller.save_preset(
-                name=str(args.get("name", "shot")),
-                description=str(args.get("description", "")),
+                name=str(args.get("name", "shot"))[:64],
+                description=self._sanitize_text(args.get("description", ""), 256),
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
 
         if name == "pause_operator":
+            denied = await self._policy_gate("pause_operator", {}, caller_id)
+            if denied:
+                return denied
             await camera_controller.send_to_client({"type": "PAUSE_OPERATOR"})
-            await audit_logger.log(UserRole.AI_AGENT.value, caller_id, "pause_operator", {}, status="allowed")
             return {"success": True, "message": "Камера отключена, возврат в обычный режим игры"}
 
         if name == "peek_camera":
-            sec = float(args.get("seconds", 4.0))
+            sec = max(1.0, min(15.0, f(args, "seconds", 4.0)))
+            denied = await self._policy_gate("peek_camera", {"seconds": sec}, caller_id)
+            if denied:
+                return denied
             await camera_controller.send_to_client({"type": "PEEK_CAMERA", "seconds": sec})
-            await audit_logger.log(UserRole.AI_AGENT.value, caller_id, "peek_camera", {"seconds": sec}, status="allowed")
             return {"success": True, "message": f"Показан предпросмотр кадра на {sec:.0f} сек"}
 
         if name == "show_toast":
-            subtitle = str(args.get("subtitle", ""))[:80]
+            subtitle = self._sanitize_text(args.get("subtitle", ""), 45)
+            if not subtitle:
+                return {"success": False, "message": "Пустой текст уведомления"}
+            denied = await self._policy_gate("show_toast", {"subtitle": subtitle}, caller_id)
+            if denied:
+                return denied
+            # Plain text only: the client applies its own styling, no formatting codes from the model
             await camera_controller.send_to_client({
                 "type": "TOAST",
-                "title": "§d§lИИ Оператор OBLIVION",
+                "title": "ИИ Оператор OBLIVION",
                 "subtitle": subtitle,
             })
             return {"success": True, "message": f"Toast отправлен: {subtitle}"}
 
         if name == "emergency_stop":
-            reason = str(args.get("reason", "AI Director triggered emergency stop"))
+            reason = self._sanitize_text(args.get("reason", "AI Director triggered emergency stop"), 200)
+            # camera_controller gates this through policy (disabled for the AI role by default)
             return await camera_controller.emergency_stop(reason=reason, caller_role=UserRole.AI_AGENT, caller_id=caller_id)
 
         return {"success": False, "message": f"Неизвестный инструмент: {name}"}
@@ -631,7 +689,8 @@ class AiDirectorAgent:
             "parts": [{"text": f"{context_block}\nЗапрос пользователя: {clean_prompt}"}],
         }
 
-        contents: List[Dict[str, Any]] = list(self._history[-self._max_history_turns:])
+        history = self._get_history(f"{self._clean_name(source)}:{self._clean_name(player_name)}")
+        contents: List[Dict[str, Any]] = list(history[-self._max_history_turns:])
         contents.append(user_content)
 
         executed_actions: List[Dict[str, Any]] = []
@@ -676,7 +735,7 @@ class AiDirectorAgent:
                 break
 
             response_parts: List[Dict[str, Any]] = []
-            for fc in function_calls:
+            for fc in function_calls[:5]:
                 fn_name = fc.get("name", "")
                 fn_args = fc.get("args") or {}
                 tool_res = await self._execute_tool(fn_name, fn_args, caller_id)
@@ -701,10 +760,10 @@ class AiDirectorAgent:
             else:
                 final_reply = "Готово!"
 
-        self._history.append({"role": "user", "parts": [{"text": clean_prompt}]})
-        self._history.append({"role": "model", "parts": [{"text": final_reply}]})
-        if len(self._history) > self._max_history_turns * 2:
-            self._history = self._history[-(self._max_history_turns * 2):]
+        history.append({"role": "user", "parts": [{"text": clean_prompt}]})
+        history.append({"role": "model", "parts": [{"text": final_reply}]})
+        if len(history) > self._max_history_turns * 2:
+            del history[:-(self._max_history_turns * 2)]
 
         return {
             "success": True,

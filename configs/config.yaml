@@ -1,6 +1,6 @@
 # AI Camera Operator Configuration
 server:
-  host: "0.0.0.0"
+  # host: bind address is chosen in code (127.0.0.1, or 0.0.0.0 inside containers); override with HOST env
   port: 8000
   # secret_token is read ONLY from the SECRET_TOKEN environment variable
   enable_cors: true
@@ -25,6 +25,7 @@ roles:
     allow_shaders: true
     allow_emergency_reset: false
     allow_blacklist_bypass: false
+    allow_ai_emergency_stop: false  # prompt-injected AI must not be able to lock out every operator
   viewer:
     rate_limit_per_sec: 0.0  # Read-only
     allow_shaders: false

@@ -357,14 +357,14 @@ public class ServerPluginBridge {
                 switch (type) {
                     case "WELCOME"       -> handleWelcome(pkt);
                     case "TOAST"         -> handleToast(pkt);
-                    case "SET_RECORDING" -> handleSetRecording(pkt);
-                    case "CAMERA_CMD"    -> handleCameraCommand(pkt);
+                    case "SET_RECORDING" -> {
+                        if (allowed(c -> c.isAllowServerRecording(), type)) handleSetRecording(pkt);
+                    }
+                    case "CAMERA_CMD"    -> {
+                        if (allowed(c -> c.isAllowServerCameraCommands(), type)) handleCameraCommand(pkt);
+                    }
                     case "AI_PROMPT"     -> {
-                        String prompt = getString(pkt, "prompt", "");
-                        if (!prompt.isBlank() && wsClient != null) {
-                            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§7🤖 Обрабатываю запрос: §f" + prompt);
-                            wsClient.sendAiPrompt(prompt);
-                        }
+                        if (allowed(c -> c.isAllowServerAiPrompt(), type)) handleAiPrompt(pkt);
                     }
                     case "PING"          -> sendStateUpdate();
                     default -> AiOperatorClient.LOGGER.debug("[PluginBridge] Неизвестный пакет от плагина: {}", type);
@@ -375,12 +375,30 @@ public class ServerPluginBridge {
         });
     }
 
+    private void handleAiPrompt(JsonObject pkt) {
+        String prompt = RemoteInput.text(getString(pkt, "prompt", ""), 500);
+        if (!prompt.isBlank() && wsClient != null) {
+            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§7🤖 Обрабатываю запрос: §f" + prompt);
+            wsClient.sendAiPrompt(prompt);
+        }
+    }
+
+    /** Privileged server packets require an explicit opt-in in aioperator.properties. */
+    private boolean allowed(java.util.function.Predicate<OperatorConfig> flag, String packetType) {
+        OperatorConfig cfg = wsClient != null ? wsClient.getConfig() : null;
+        if (cfg != null && flag.test(cfg)) return true;
+        AiOperatorClient.LOGGER.warn("[PluginBridge] Пакет {} от сервера проигнорирован (отключено в aioperator.properties, секция server.*)", packetType);
+        return false;
+    }
+
     private void handleWelcome(JsonObject pkt) {
         serverAttached.set(true);
-        serverPluginVersion = getString(pkt, "plugin_version", "1.0.0");
-        serverRole = getString(pkt, "role", "streamer");
-        String toastTitle = getString(pkt, "toast_title", MinecraftBridge.BRAND_TOAST_TITLE);
-        String toastSubtitle = getString(pkt, "toast_subtitle", "§a✓ Подключено к серверу!");
+        serverPluginVersion = RemoteInput.text(getString(pkt, "plugin_version", "1.0.0"), 32);
+        serverRole = RemoteInput.text(getString(pkt, "role", "streamer"), 32);
+        String toastTitle = RemoteInput.text(getString(pkt, "toast_title", ""), 48);
+        if (toastTitle.isBlank()) toastTitle = MinecraftBridge.BRAND_TOAST_TITLE;
+        String toastSubtitle = RemoteInput.text(getString(pkt, "toast_subtitle", ""), 80);
+        if (toastSubtitle.isBlank()) toastSubtitle = "§a✓ Подключено к серверу!";
         String pushedUrl = getString(pkt, "core_url", "");
         boolean autoPushUrl = pkt.has("auto_push_core_url") && pkt.get("auto_push_core_url").getAsBoolean();
 
@@ -401,8 +419,9 @@ public class ServerPluginBridge {
     }
 
     private void handleToast(JsonObject pkt) {
-        String title = getString(pkt, "title", MinecraftBridge.BRAND_TOAST_TITLE);
-        String subtitle = getString(pkt, "subtitle", "");
+        String title = RemoteInput.text(getString(pkt, "title", ""), 48);
+        if (title.isBlank()) title = MinecraftBridge.BRAND_TOAST_TITLE;
+        String subtitle = RemoteInput.text(getString(pkt, "subtitle", ""), 80);
         ToastNotifier.showCustom(title, subtitle);
     }
 
@@ -449,9 +468,8 @@ public class ServerPluginBridge {
             }
             case "orbit" -> {
                 cam.setManualOverride(false);
-                double radius = pkt.has("value") ? pkt.get("value").getAsDouble() : 10.0;
-                if (!Double.isFinite(radius)) break;
-                radius = Math.max(1.0, Math.min(200.0, radius));
+                double radius = pkt.has("value") ? RemoteInput.number(pkt, "value", 1.0, 200.0) : 10.0;
+                if (Double.isNaN(radius)) break;
                 double[] p = MinecraftBridge.getPlayerPos();
                 JsonObject orbitPkt = new JsonObject();
                 JsonArray arr = new JsonArray();
@@ -472,8 +490,8 @@ public class ServerPluginBridge {
                 wsClient.unlockEmergency();
             }
             case "peek" -> {
-                float sec = pkt.has("value") ? pkt.get("value").getAsFloat() : 4.0f;
-                cam.toggleOrStartPeek(sec);
+                double secD = RemoteInput.number(pkt, "value", 1.0, 30.0);
+                cam.toggleOrStartPeek(Double.isNaN(secD) ? 4.0f : (float) secD);
             }
             case "hud" -> CameraPreviewHud.getInstance().toggle();
             case "set" -> {
@@ -482,7 +500,9 @@ public class ServerPluginBridge {
             }
             case "fov" -> {
                 if (pkt.has("value")) {
-                    int fov = Math.max(30, Math.min(110, pkt.get("value").getAsInt()));
+                    double fovD = RemoteInput.number(pkt, "value", 30, 110);
+                    if (Double.isNaN(fovD)) return;
+                    int fov = (int) fovD;
                     MinecraftBridge.setFov(fov);
                     ToastNotifier.showCameraMode("FOV: " + fov + "°");
                 }

@@ -35,6 +35,17 @@ public final class AiOperatorCommand implements CommandExecutor, TabCompleter {
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         String sub = args.length > 0 ? args[0].toLowerCase() : "help";
 
+        // Explicit permission gate for every action that talks to a client mod (not only plugin.yml's command permission)
+        switch (sub) {
+            case "ai", "cam", "rec", "toast" -> {
+                if (!sender.hasPermission("aioperator.use")) {
+                    sender.sendMessage(plugin.getChatPrefix() + "§cНедостаточно прав (требуется aioperator.use).");
+                    return true;
+                }
+            }
+            default -> { }
+        }
+
         switch (sub) {
             case "ai"     -> handleAi(sender, args);
             case "status" -> handleStatus(sender);
@@ -62,6 +73,7 @@ public final class AiOperatorCommand implements CommandExecutor, TabCompleter {
             return;
         }
         String prompt = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+        if (prompt.length() > 500) prompt = prompt.substring(0, 500);
         com.google.gson.JsonObject pkt = new com.google.gson.JsonObject();
         pkt.addProperty("type", "AI_PROMPT");
         pkt.addProperty("prompt", prompt);
@@ -200,7 +212,7 @@ public final class AiOperatorCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(plugin.getChatPrefix() + "§cНедостаточно прав для отправки уведомлений другим игрокам.");
                 return;
             }
-            String text = String.join(" ", Arrays.copyOfRange(args, 2, args.length));
+            String text = capToast(String.join(" ", Arrays.copyOfRange(args, 2, args.length)));
             if (isAll) {
                 int count = 0;
                 for (OperatorSessionManager.ModdedPlayerSession s : sessions.getAllSessions()) {
@@ -223,12 +235,16 @@ public final class AiOperatorCommand implements CommandExecutor, TabCompleter {
         }
 
         if (sender instanceof Player self && sessions.isAttached(self)) {
-            String text = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+            String text = capToast(String.join(" ", Arrays.copyOfRange(args, 1, args.length)));
             sessions.sendToast(self, plugin.getToastTitle(), text);
             self.sendMessage(plugin.getChatPrefix() + "§aToast-уведомление показано!");
         } else {
             sender.sendMessage(plugin.getChatPrefix() + "§eИспользование: §f/aiop toast <игрок|all> <текст>");
         }
+    }
+
+    private static String capToast(String text) {
+        return text.length() > 80 ? text.substring(0, 80) : text;
     }
 
     private void handleReload(CommandSender sender) {
