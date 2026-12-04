@@ -59,7 +59,7 @@ public final class CameraPreviewHud {
 
     private final AtomicBoolean registered = new AtomicBoolean(false);
     private volatile boolean enabled = true;
-    private volatile Corner corner = Corner.TOP_LEFT;
+    private volatile Corner corner = Corner.TOP_RIGHT;
     private OperatorWebSocketClient wsClient;
 
     // Кэшированные методы рендера для конкретного класса DrawContext / GuiGraphicsExtractor
