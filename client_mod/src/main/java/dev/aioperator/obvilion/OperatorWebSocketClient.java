@@ -11,9 +11,8 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * WebSocket-клиент для связи с AI Operator Core.
- * Использует стандартный java.net.http.WebSocket (встроен в Java 21).
- * Полностью независим от Minecraft классов в байткоде (через MinecraftBridge).
+ * WebSocket-клиент для связи с ядром «ИИ Оператор OBLIVION» (Core Server).
+ * Поддерживает автоматическое переключение URL, если его прислал серверный плагин OBLIVION.
  */
 public class OperatorWebSocketClient implements WebSocket.Listener {
 
@@ -23,15 +22,16 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
     private final AtomicBoolean connected = new AtomicBoolean(false);
     private final AtomicBoolean reconnecting = new AtomicBoolean(false);
 
+    private volatile String activeCoreUrl;
     private WebSocket webSocket;
     private final CameraController cameraController;
     private final StringBuilder messageBuffer = new StringBuilder();
 
     private long lastTelemetryMs = 0;
-    private static final long TELEMETRY_INTERVAL_MS = 50;
 
     public OperatorWebSocketClient(OperatorConfig config) {
         this.config = config;
+        this.activeCoreUrl = config.getCoreUrl();
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
@@ -42,26 +42,57 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
     public void connect() {
         if (connected.get() || reconnecting.get()) return;
 
-        AiOperatorClient.LOGGER.info("[AI Operator] Подключаемся к: {}", config.getCoreUrl());
+        final String url = this.activeCoreUrl;
+        AiOperatorClient.LOGGER.info("[ИИ Оператор OBLIVION] Подключаемся к Core: {}", url);
         try {
             httpClient.newWebSocketBuilder()
-                    .header("X-Mod-Version", "1.0.0")
+                    .header("X-Mod-Version", AiOperatorClient.MOD_VERSION)
                     .connectTimeout(Duration.ofSeconds(5))
-                    .buildAsync(URI.create(config.getCoreUrl()), this)
+                    .buildAsync(URI.create(url), this)
                     .thenAccept(ws -> {
                         this.webSocket = ws;
                     })
                     .exceptionally(t -> {
                         connected.set(false);
-                        AiOperatorClient.LOGGER.warn("[AI Operator] ❌ Ошибка подключения: {}. Повтор через 3 сек...", t.getMessage());
+                        AiOperatorClient.LOGGER.warn("[ИИ Оператор OBLIVION] ❌ Ошибка подключения: {}. Повтор через 3 сек...", t.getMessage());
                         scheduleReconnect();
                         return null;
                     });
         } catch (Exception e) {
             connected.set(false);
-            AiOperatorClient.LOGGER.error("[AI Operator] Ошибка создания сокета: {}", e.getMessage());
+            AiOperatorClient.LOGGER.error("[ИИ Оператор OBLIVION] Ошибка создания сокета: {}", e.getMessage());
             scheduleReconnect();
         }
+    }
+
+    /**
+     * Вызывается при получении Core URL от серверного плагина AiOperatorOblivion (Zero-Config).
+     */
+    public synchronized void applyServerProvidedCoreUrl(String newUrl) {
+        if (!config.isAutoCoreFromServer()) {
+            AiOperatorClient.LOGGER.info("[ИИ Оператор OBLIVION] Авто-URL от сервера отключён в конфиге (core.auto_from_server=false)");
+            return;
+        }
+        if (newUrl == null || (!newUrl.startsWith("ws://") && !newUrl.startsWith("wss://"))) {
+            return;
+        }
+        if (newUrl.equals(this.activeCoreUrl) && connected.get()) {
+            return;
+        }
+
+        AiOperatorClient.LOGGER.info("[ИИ Оператор OBLIVION] Серверный плагин передал адрес Core: {}", newUrl);
+        this.activeCoreUrl = newUrl;
+
+        WebSocket prev = this.webSocket;
+        this.webSocket = null;
+        this.connected.set(false);
+        this.reconnecting.set(false);
+        if (prev != null) {
+            try {
+                prev.sendClose(WebSocket.NORMAL_CLOSURE, "Switching to server-provided Core URL");
+            } catch (Throwable ignored) {}
+        }
+        connect();
     }
 
     // ─── WebSocket Callbacks ───────────────────────────────────────────────────
@@ -71,13 +102,16 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
         this.webSocket = webSocket;
         connected.set(true);
         reconnecting.set(false);
-        AiOperatorClient.LOGGER.info("[AI Operator] ✅ Подключено к Core! Готов к работе.");
+        AiOperatorClient.LOGGER.info("[ИИ Оператор OBLIVION] ✅ Подключено к Core! Готов к работе.");
 
         // Приветственный пакет
         JsonObject hello = new JsonObject();
         hello.addProperty("type", "CLIENT_HELLO");
-        hello.addProperty("mod_version", "1.0.0");
-        hello.addProperty("minecraft_version", "26.1.2");
+        hello.addProperty("brand", MinecraftBridge.BRAND_NAME);
+        hello.addProperty("mod_version", AiOperatorClient.MOD_VERSION);
+        hello.addProperty("minecraft_version", MinecraftBridge.getMinecraftVersion());
+        hello.addProperty("player_name", MinecraftBridge.getPlayerName());
+        hello.addProperty("has_flashback", MinecraftBridge.isFlashbackLoaded());
         sendJson(hello);
 
         WebSocket.Listener.super.onOpen(webSocket);
@@ -100,7 +134,7 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
             if (packet == null || !packet.has("type")) return;
             String type = packet.get("type").getAsString();
 
-            AiOperatorClient.LOGGER.debug("[AI Operator] Получена команда: {}", type);
+            AiOperatorClient.LOGGER.debug("[ИИ Оператор OBLIVION] Получена команда: {}", type);
 
             switch (type) {
                 case "MOVE"              -> cameraController.handleMove(packet);
@@ -116,43 +150,48 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
                     cameraController.stopRecording();
                     ObsLocalBridge.getInstance().stopRecording();
                 }
+                case "TOAST"             -> {
+                    String title = packet.has("title") ? packet.get("title").getAsString() : MinecraftBridge.BRAND_TOAST_TITLE;
+                    String subtitle = packet.has("subtitle") ? packet.get("subtitle").getAsString() : "";
+                    ToastNotifier.showCustom(title, subtitle);
+                }
                 case "EMERGENCY_STOP"    -> cameraController.handleEmergencyStop(packet);
-                default -> AiOperatorClient.LOGGER.warn("[AI Operator] Неизвестная команда: {}", type);
+                default -> AiOperatorClient.LOGGER.warn("[ИИ Оператор OBLIVION] Неизвестная команда: {}", type);
             }
         } catch (Exception e) {
-            AiOperatorClient.LOGGER.error("[AI Operator] Ошибка разбора пакета: {}", e.getMessage());
+            AiOperatorClient.LOGGER.error("[ИИ Оператор OBLIVION] Ошибка разбора пакета: {}", e.getMessage());
         }
     }
 
     @Override
     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-        connected.set(false);
-        AiOperatorClient.LOGGER.info("[AI Operator] Соединение закрыто ({}): {}. Переподключение...", statusCode, reason);
-        scheduleReconnect();
+        if (this.webSocket == webSocket) {
+            connected.set(false);
+            AiOperatorClient.LOGGER.info("[ИИ Оператор OBLIVION] Соединение закрыто ({}): {}. Переподключение...", statusCode, reason);
+            scheduleReconnect();
+        }
         return WebSocket.Listener.super.onClose(webSocket, statusCode, reason);
     }
 
     @Override
     public void onError(WebSocket webSocket, Throwable error) {
-        connected.set(false);
-        AiOperatorClient.LOGGER.warn("[AI Operator] ❌ Ошибка соединения: {}. Переподключение через 3 сек...", error.getMessage());
-        scheduleReconnect();
+        if (this.webSocket == webSocket || this.webSocket == null) {
+            connected.set(false);
+            AiOperatorClient.LOGGER.warn("[ИИ Оператор OBLIVION] ❌ Ошибка соединения: {}. Переподключение через 3 сек...", error.getMessage());
+            scheduleReconnect();
+        }
     }
 
     // ─── Tick Handler ──────────────────────────────────────────────────────────
 
-    /**
-     * Вызывается каждые 50мс из AiOperatorClient фонового таймера.
-     */
     public void onTick() {
         if (!MinecraftBridge.isPlayerInWorld()) return;
 
-        // Обновляем плавное движение камеры
         cameraController.tick();
 
-        // Отправляем телеметрию раз в 50мс
         long now = System.currentTimeMillis();
-        if (connected.get() && (now - lastTelemetryMs) >= TELEMETRY_INTERVAL_MS) {
+        long interval = Math.max(25, config.getTelemetryIntervalMs());
+        if (connected.get() && (now - lastTelemetryMs) >= interval) {
             lastTelemetryMs = now;
             sendTelemetry();
         }
@@ -185,10 +224,11 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
             telemetry.addProperty("obs_connected", ObsLocalBridge.getInstance().isConnected());
             telemetry.addProperty("shader", cameraController.getCurrentShader());
             telemetry.addProperty("freecam_active", cameraController.isFreecamActive());
+            telemetry.addProperty("server_plugin_attached", ServerPluginBridge.getInstance().isServerAttached());
 
             sendJson(telemetry);
         } catch (Exception e) {
-            AiOperatorClient.LOGGER.debug("[AI Operator] Ошибка телеметрии: {}", e.getMessage());
+            AiOperatorClient.LOGGER.debug("[ИИ Оператор OBLIVION] Ошибка телеметрии: {}", e.getMessage());
         }
     }
 
@@ -219,25 +259,36 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
         return connected.get();
     }
 
+    public String getActiveCoreUrl() {
+        return activeCoreUrl;
+    }
+
+    public OperatorConfig getConfig() {
+        return config;
+    }
+
     public void unlockEmergency() {
         try {
-            String baseUrl = config.getCoreUrl().replaceFirst("^ws(s)?://", "http$1://").replaceFirst("/ws/client$", "");
+            String baseUrl = activeCoreUrl.replaceFirst("^ws(s)?://", "http$1://").replaceFirst("/ws/client$", "");
+            String token = (config.getToken() != null && !config.getToken().isBlank())
+                    ? config.getToken()
+                    : "obl-operator-secret-2026";
             java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/api/emergency_reset"))
                     .header("Content-Type", "application/json")
-                    .header("X-Auth-Token", "obl-operator-secret-2026")
+                    .header("X-Auth-Token", token)
                     .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{}"))
                     .build();
             httpClient.sendAsync(req, java.net.http.HttpResponse.BodyHandlers.ofString())
                     .thenAccept(res -> {
                         if (res.statusCode() == 200) {
-                            MinecraftBridge.printChatMessage("§b[AI Operator] §aБлокировка стоп-крана на сервере успешно снята!");
+                            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§aБлокировка стоп-крана на сервере успешно снята!");
                         } else {
-                            MinecraftBridge.printChatMessage("§c[AI Operator] Ошибка разблокировки: HTTP " + res.statusCode());
+                            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§cОшибка разблокировки: HTTP " + res.statusCode());
                         }
                     });
         } catch (Exception e) {
-            MinecraftBridge.printChatMessage("§c[AI Operator] Ошибка снятия блокировки: " + e.getMessage());
+            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§cОшибка снятия блокировки: " + e.getMessage());
         }
     }
 

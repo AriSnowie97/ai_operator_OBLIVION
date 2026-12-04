@@ -18,12 +18,14 @@ data/audit_logs/
 data/*.db
 *.log
 
-# Fabric мод — билд артефакты
+# Fabric мод и серверный плагин — билд артефакты
 client_mod/build/
 client_mod/.gradle/
 client_mod/gradle-dist/
 client_mod/run/
 client_mod/.loom/
+server_plugin/build/
+server_plugin/.gradle/
 
 # IDE
 .idea/

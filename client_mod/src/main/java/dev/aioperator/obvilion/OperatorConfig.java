@@ -6,32 +6,39 @@ import java.nio.file.Path;
 import java.util.Properties;
 
 /**
- * Конфиг мода — читается из .minecraftx/instances/OBVILION/config/aioperator.properties
+ * Конфиг мода — читается из config/aioperator.properties.
  *
  * Пример файла:
- *   core.url=ws://localhost:8765/ws/client
- *   core.token=my-secret-token
+ *   core.url=ws://localhost:8000/ws/client
+ *   core.token=
+ *   core.auto_from_server=true
+ *   ui.show_toasts=true
  *   telemetry.interval_ms=50
  */
 public class OperatorConfig {
 
-    private static final String DEFAULT_URL = "ws://localhost:8000/ws/client";
+    private static final String DEFAULT_URL = "wss://aioperatoroblivion-production.up.railway.app/ws/client";
     private static final String CONFIG_FILENAME = "aioperator.properties";
 
     private final String coreUrl;
     private final String token;
     private final int telemetryIntervalMs;
+    private final boolean autoCoreFromServer;
+    private final boolean showToasts;
+    private final boolean showPreviewHud;
 
-    private OperatorConfig(String coreUrl, String token, int telemetryIntervalMs) {
+    private OperatorConfig(String coreUrl, String token, int telemetryIntervalMs,
+                           boolean autoCoreFromServer, boolean showToasts, boolean showPreviewHud) {
         this.coreUrl = coreUrl;
         this.token = token;
         this.telemetryIntervalMs = telemetryIntervalMs;
+        this.autoCoreFromServer = autoCoreFromServer;
+        this.showToasts = showToasts;
+        this.showPreviewHud = showPreviewHud;
     }
 
     public static OperatorConfig load() {
-        // Ищем конфиг в папке config/ инстанса
-        Path configDir = net.fabricmc.loader.api.FabricLoader.getInstance()
-                .getConfigDir();
+        Path configDir = net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir();
         Path configFile = configDir.resolve(CONFIG_FILENAME);
 
         Properties props = new Properties();
@@ -44,27 +51,41 @@ public class OperatorConfig {
                 AiOperatorClient.LOGGER.warn("[Config] Ошибка чтения конфига: {}", e.getMessage());
             }
         } else {
-            // Создаём конфиг по умолчанию
             createDefault(configFile);
             AiOperatorClient.LOGGER.info("[Config] Создан конфиг по умолчанию: {}", configFile);
         }
 
         String url = props.getProperty("core.url", DEFAULT_URL);
         String token = props.getProperty("core.token", "");
-        int interval = Integer.parseInt(props.getProperty("telemetry.interval_ms", "50"));
+        int interval = 50;
+        try {
+            interval = Integer.parseInt(props.getProperty("telemetry.interval_ms", "50"));
+        } catch (NumberFormatException ignored) {}
+        boolean autoFromServer = Boolean.parseBoolean(props.getProperty("core.auto_from_server", "true"));
+        boolean showToasts = Boolean.parseBoolean(props.getProperty("ui.show_toasts", "true"));
+        boolean showPreviewHud = Boolean.parseBoolean(props.getProperty("ui.show_preview_hud", "true"));
 
-        return new OperatorConfig(url, token, interval);
+        return new OperatorConfig(url, token, interval, autoFromServer, showToasts, showPreviewHud);
     }
 
     private static void createDefault(Path configFile) {
         String defaultContent = """
-                # AI Operator Client — конфигурация
+                # ИИ Оператор OBLIVION — конфигурация клиентского мода
                 # Адрес Core-сервера (ws:// или wss://)
-                core.url=ws://localhost:8000/ws/client
-                
+                core.url=wss://aioperatoroblivion-production.up.railway.app/ws/client
+
                 # Токен аутентификации (опционально)
                 core.token=
-                
+
+                # Автоматически получать адрес Core-сервера от серверного плагина OBLIVION
+                core.auto_from_server=true
+
+                # Показывать всплывающие уведомления «как ачивка» (Toast)
+                ui.show_toasts=true
+
+                # Показывать компактное мини-окошко превью-радара камеры в углу экрана
+                ui.show_preview_hud=true
+
                 # Интервал отправки телеметрии в миллисекундах
                 telemetry.interval_ms=50
                 """;
@@ -76,7 +97,10 @@ public class OperatorConfig {
         }
     }
 
-    public String getCoreUrl()          { return coreUrl; }
-    public String getToken()            { return token; }
-    public int getTelemetryIntervalMs() { return telemetryIntervalMs; }
+    public String getCoreUrl()             { return coreUrl; }
+    public String getToken()               { return token; }
+    public int getTelemetryIntervalMs()    { return telemetryIntervalMs; }
+    public boolean isAutoCoreFromServer()  { return autoCoreFromServer; }
+    public boolean isShowToasts()          { return showToasts; }
+    public boolean isShowPreviewHud()      { return showPreviewHud; }
 }

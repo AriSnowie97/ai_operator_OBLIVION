@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * ObsLocalBridge — связывает клиент Minecraft с локальным OBS Studio на том же ПК.
- * Позволяет удаленному серверу (Railway) управлять записью в локальном OBS через WebSocket мода!
+ * Позволяет удалённому Core-серверу (Railway), серверному плагину OBLIVION и самому игроку
+ * управлять записью в локальном OBS и автоматически показывать уведомление «как ачивка»
+ * («ИИ Оператор OBLIVION — ● Идёт запись») прямо во время обычной игры!
  */
 public class ObsLocalBridge implements WebSocket.Listener {
 
@@ -24,6 +26,7 @@ public class ObsLocalBridge implements WebSocket.Listener {
     private WebSocket webSocket;
     private final AtomicBoolean connected = new AtomicBoolean(false);
     private final AtomicBoolean recording = new AtomicBoolean(false);
+    private volatile long recordingStartMs = 0L;
     private final StringBuilder messageBuffer = new StringBuilder();
 
     private ObsLocalBridge() {
@@ -46,9 +49,7 @@ public class ObsLocalBridge implements WebSocket.Listener {
             httpClient.newWebSocketBuilder()
                     .connectTimeout(Duration.ofSeconds(3))
                     .buildAsync(URI.create(OBS_URL), this)
-                    .thenAccept(ws -> {
-                        this.webSocket = ws;
-                    })
+                    .thenAccept(ws -> this.webSocket = ws)
                     .exceptionally(t -> {
                         connected.set(false);
                         scheduleReconnect();
@@ -79,7 +80,7 @@ public class ObsLocalBridge implements WebSocket.Listener {
     private void handleObsMessage(String raw) {
         try {
             JsonObject json = gson.fromJson(raw, JsonObject.class);
-            if (!json.has("op")) return;
+            if (json == null || !json.has("op")) return;
             int op = json.get("op").getAsInt();
 
             if (op == 0) { // Hello from OBS WebSocket v5
@@ -95,8 +96,9 @@ public class ObsLocalBridge implements WebSocket.Listener {
             } else if (op == 2) { // Identified successfully
                 connected.set(true);
                 AiOperatorClient.LOGGER.info("[OBS Bridge] ✅ Успешно подключено к OBS Studio на порту 4455!");
+                ServerPluginBridge.getInstance().sendStateUpdate();
 
-                // Query initial status
+                // Запрашиваем текущий статус записи
                 JsonObject req = new JsonObject();
                 req.addProperty("op", 6);
                 JsonObject d = new JsonObject();
@@ -110,7 +112,19 @@ public class ObsLocalBridge implements WebSocket.Listener {
                 if (d != null && d.has("eventType") && "RecordStateChanged".equals(d.get("eventType").getAsString())) {
                     JsonObject evtData = d.getAsJsonObject("eventData");
                     if (evtData != null && evtData.has("outputActive")) {
-                        recording.set(evtData.get("outputActive").getAsBoolean());
+                        boolean active = evtData.get("outputActive").getAsBoolean();
+                        boolean previous = recording.getAndSet(active);
+
+                        if (active && !previous) {
+                            recordingStartMs = System.currentTimeMillis();
+                            ToastNotifier.showRecordingStarted("OBS");
+                            AiOperatorClient.LOGGER.info("[OBS Bridge] 🔴 OBS начал запись.");
+                        } else if (!active && previous) {
+                            recordingStartMs = 0L;
+                            ToastNotifier.showRecordingStopped();
+                            AiOperatorClient.LOGGER.info("[OBS Bridge] ⏹ OBS остановил запись.");
+                        }
+                        ServerPluginBridge.getInstance().sendStateUpdate();
                     }
                 }
             } else if (op == 7) { // RequestResponse
@@ -118,7 +132,13 @@ public class ObsLocalBridge implements WebSocket.Listener {
                 if (d != null && d.has("requestId") && "init_rec_status".equals(d.get("requestId").getAsString())) {
                     JsonObject respData = d.getAsJsonObject("responseData");
                     if (respData != null && respData.has("outputActive")) {
-                        recording.set(respData.get("outputActive").getAsBoolean());
+                        boolean active = respData.get("outputActive").getAsBoolean();
+                        recording.set(active);
+                        recordingStartMs = active ? System.currentTimeMillis() : 0L;
+                        if (active && MinecraftBridge.isPlayerInWorld()) {
+                            ToastNotifier.showRecordingStarted("OBS");
+                        }
+                        ServerPluginBridge.getInstance().sendStateUpdate();
                     }
                 }
             }
@@ -135,6 +155,9 @@ public class ObsLocalBridge implements WebSocket.Listener {
         req.add("d", d);
         sendJson(req, false);
         recording.set(true);
+        if (recordingStartMs == 0L) recordingStartMs = System.currentTimeMillis();
+        ToastNotifier.showRecordingStarted("OBS");
+        ServerPluginBridge.getInstance().sendStateUpdate();
         AiOperatorClient.LOGGER.info("[OBS Bridge] 🔴 Отправлен запрос StartRecord в OBS Studio!");
     }
 
@@ -148,6 +171,8 @@ public class ObsLocalBridge implements WebSocket.Listener {
         req.add("d", d);
         sendJson(req, false);
         recording.set(false);
+        ToastNotifier.showRecordingStopped();
+        ServerPluginBridge.getInstance().sendStateUpdate();
         AiOperatorClient.LOGGER.info("[OBS Bridge] ⏹ Отправлен запрос StopRecord в OBS Studio!");
     }
 
@@ -171,6 +196,7 @@ public class ObsLocalBridge implements WebSocket.Listener {
     @Override
     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
         connected.set(false);
+        ServerPluginBridge.getInstance().sendStateUpdate();
         scheduleReconnect();
         return WebSocket.Listener.super.onClose(webSocket, statusCode, reason);
     }
@@ -187,5 +213,10 @@ public class ObsLocalBridge implements WebSocket.Listener {
 
     public boolean isRecording() {
         return recording.get();
+    }
+
+    public long getRecordingElapsedSec() {
+        if (!recording.get() || recordingStartMs == 0L) return 0L;
+        return (System.currentTimeMillis() - recordingStartMs) / 1000L;
     }
 }

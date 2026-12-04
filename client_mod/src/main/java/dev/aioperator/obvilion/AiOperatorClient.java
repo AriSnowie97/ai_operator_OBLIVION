@@ -9,13 +9,17 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * AI Operator Client — главная точка входа Fabric мода.
- * Запускает WebSocket-соединение с Core-сервером и обрабатывает команды камеры.
- * Полностью независим от версий Minecraft благодаря MinecraftBridge.
+ * ИИ Оператор OBLIVION — главная точка входа Fabric мода (1.21.1 – 26.2).
+ * Запускает:
+ *  - WebSocket-соединение с Core-сервером (MCP / Web Dashboard),
+ *  - Локальный мост к OBS Studio (порт 4455) с Toast-уведомлениями «как ачивка»,
+ *  - Plugin Messaging мост (oblivion:ai_operator) для автоподключения к серверному плагину OBLIVION,
+ *  - Внутриигровые команды чата (.cam / /cam).
  */
 public class AiOperatorClient implements ClientModInitializer {
 
     public static final String MOD_ID = "ai-operator-client";
+    public static final String MOD_VERSION = "1.2.0";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     private static OperatorWebSocketClient wsClient;
@@ -23,18 +27,22 @@ public class AiOperatorClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        LOGGER.info("[AI Operator] Mod загружен! Подключаемся к Core-серверу...");
+        LOGGER.info("[ИИ Оператор OBLIVION] Мод v{} загружен (MC {})! Инициализация...",
+                MOD_VERSION, MinecraftBridge.getMinecraftVersion());
 
-        // Читаем конфиг и запускаем WebSocket клиент
+        // 1. Читаем конфиг и запускаем WebSocket клиент к Core-серверу
         OperatorConfig config = OperatorConfig.load();
+        ToastNotifier.setEnabled(config.isShowToasts());
         wsClient = new OperatorWebSocketClient(config);
         wsClient.connect();
 
-        // Запускаем локальный мост к OBS Studio (порт 4455)
+        // 2. Регистрируем мост с серверным плагином OBLIVION (канал oblivion:ai_operator)
+        ServerPluginBridge.getInstance().register(wsClient);
+
+        // 3. Запускаем локальный мост к OBS Studio (порт 4455)
         ObsLocalBridge.getInstance().start();
 
-        // Запускаем таймер тиков (20 раз в секунду, каждые 50мс)
-        // Не зависит от Fabric API и версий маппингов Minecraft!
+        // 4. Запускаем таймер тиков (20 раз в секунду, каждые 50мс)
         ticker = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "ai-operator-ticker");
             t.setDaemon(true);
@@ -46,14 +54,17 @@ public class AiOperatorClient implements ClientModInitializer {
                     wsClient.onTick();
                 }
             } catch (Throwable t) {
-                LOGGER.debug("[AI Operator] Ошибка в цикле тика: {}", t.getMessage());
+                LOGGER.debug("[ИИ Оператор OBLIVION] Ошибка в цикле тика: {}", t.getMessage());
             }
         }, 100, 50, TimeUnit.MILLISECONDS);
 
-        // Регистрируем внутриигровые команды чата (.cam / /cam)
+        // 5. Регистрируем мини-окошко превью-радара камеры в углу экрана
+        CameraPreviewHud.getInstance().register(wsClient, config.isShowPreviewHud());
+
+        // 6. Регистрируем внутриигровые команды чата (.cam / /cam)
         InGameCommandHandler.register(wsClient);
 
-        LOGGER.info("[AI Operator] Инициализация завершена. Core: {}", config.getCoreUrl());
+        LOGGER.info("[ИИ Оператор OBLIVION] Инициализация завершена. Core: {}", config.getCoreUrl());
     }
 
     public static OperatorWebSocketClient getWsClient() {

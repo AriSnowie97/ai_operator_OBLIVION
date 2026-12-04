@@ -1,0 +1,26 @@
+name: AiOperatorOblivion
+version: '${version}'
+main: dev.aioperator.oblivion.plugin.AiOperatorPlugin
+api-version: '1.21'
+authors:
+  - AriSnowie97
+description: "ИИ Оператор OBLIVION — серверный плагин для автоподключения контент-мейкеров с клиентским Fabric-модом (1.21.1 – 26.2)"
+
+commands:
+  aiop:
+    description: "Управление системой ИИ Оператор OBLIVION"
+    usage: "/aiop <status|list|rec|cam|toast|reload|help>"
+    aliases:
+      - aioperator
+      - oblivioncam
+
+permissions:
+  aioperator.use:
+    description: "Разрешает клиентскому моду ИИ Оператор OBLIVION подключаться к серверу"
+    default: true
+  aioperator.list:
+    description: "Просмотр списка онлайн-игроков с модом ИИ Оператор OBLIVION"
+    default: true
+  aioperator.admin:
+    description: "Права администратора: рассылка Toast-уведомлений, управление чужой записью и /aiop reload"
+    default: op

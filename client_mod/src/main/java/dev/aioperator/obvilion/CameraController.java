@@ -21,8 +21,20 @@ public class CameraController {
     // ─── Состояние ─────────────────────────────────────────────────────────────
     private boolean freecamActive = false;
     private boolean isRecording = false;
+    private long recordingStartMs = 0L;
     private boolean manualOverride = false;
     private String currentShader = "none";
+
+    // Зафиксированная точка камеры (для мини-радара и .cam peek во время обычной игры)
+    private boolean hasPinnedCamera = false;
+    private double pinnedX, pinnedY, pinnedZ;
+    private float pinnedPitch, pinnedYaw;
+
+    // Режим быстрого предпросмотра кадра (.cam peek)
+    private volatile boolean isPeeking = false;
+    private long peekEndMs = 0L;
+    private boolean peekPrevManualOverride = false;
+    private boolean peekPrevFreecam = false;
 
     // MOVE интерполяция
     private boolean isMoving = false;
@@ -52,7 +64,11 @@ public class CameraController {
         this.manualOverride = override;
         if (override) {
             exitCameraMode();
+            ToastNotifier.showPaused();
+        } else {
+            ToastNotifier.showResumed();
         }
+        ServerPluginBridge.getInstance().sendStateUpdate();
     }
 
     public boolean isManualOverride() {
@@ -295,24 +311,108 @@ public class CameraController {
         isMoving = false;
         isOrbiting = false;
         exitCameraMode();
-        MinecraftBridge.printChatMessage("§c[AI Operator] 🛑 СТОП-КРАН активирован! Свободная камера отключена, вы вернулись к персонажу.");
+        ToastNotifier.showEmergencyStop();
+        MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§c🛑 СТОП-КРАН активирован! Свободная камера отключена, вы вернулись к персонажу.");
+        ServerPluginBridge.getInstance().sendStateUpdate();
         AiOperatorClient.LOGGER.warn("[Camera] 🚨 EMERGENCY STOP! Свободная камера отключена, возврат игроку.");
     }
 
     public void startRecording() {
         isRecording = true;
+        if (recordingStartMs == 0L) {
+            recordingStartMs = System.currentTimeMillis();
+        }
+        ToastNotifier.showRecordingStarted(ObsLocalBridge.getInstance().isConnected() ? "OBS" : null);
+        ServerPluginBridge.getInstance().sendStateUpdate();
         AiOperatorClient.LOGGER.info("[Camera] 🔴 Запись начата.");
     }
 
     public void stopRecording() {
         isRecording = false;
+        recordingStartMs = 0L;
+        ToastNotifier.showRecordingStopped();
+        ServerPluginBridge.getInstance().sendStateUpdate();
         AiOperatorClient.LOGGER.info("[Camera] ⬛ Запись остановлена.");
+    }
+
+    // ─── Точка камеры (.cam set) и быстрый предпросмотр кадра (.cam peek) ──────
+
+    /** Ставит маркер камеры на текущих координатах игрока (игрок продолжает играть от 1-го лица). */
+    public void pinCameraAtPlayer() {
+        double[] p = MinecraftBridge.getPlayerPos();
+        float[] r = MinecraftBridge.getPlayerRot();
+        pinnedX = p[0];
+        pinnedY = p[1] + 1.62;
+        pinnedZ = p[2];
+        pinnedPitch = r[0];
+        pinnedYaw = r[1];
+        hasPinnedCamera = true;
+        currentX = pinnedX;
+        currentY = pinnedY;
+        currentZ = pinnedZ;
+        currentPitch = pinnedPitch;
+        currentYaw = pinnedYaw;
+        AiOperatorClient.LOGGER.info("[Camera] Точка камеры установлена на ({}, {}, {})", pinnedX, pinnedY, pinnedZ);
+    }
+
+    /** Временно переключает взгляд на координаты камеры на durationSec секунд, затем возвращает к игре. */
+    public boolean toggleOrStartPeek(float durationSec) {
+        if (isPeeking) {
+            stopPeek();
+            return false;
+        }
+        double[] pos = getPreviewPosition();
+        float[] rot = getPreviewRotation();
+        float clampedSec = Math.max(1.0f, Math.min(30.0f, durationSec));
+
+        peekPrevManualOverride = manualOverride;
+        peekPrevFreecam = freecamActive;
+        isPeeking = true;
+        peekEndMs = System.currentTimeMillis() + (long) (clampedSec * 1000f);
+
+        currentX = pos[0];
+        currentY = pos[1];
+        currentZ = pos[2];
+        currentPitch = rot[0];
+        currentYaw = rot[1];
+        applyPosition();
+        ToastNotifier.showCameraMode("Превью кадра (" + Math.round(clampedSec) + "с)");
+        return true;
+    }
+
+    public void stopPeek() {
+        if (!isPeeking) return;
+        isPeeking = false;
+        peekEndMs = 0L;
+        manualOverride = peekPrevManualOverride;
+        if (!peekPrevFreecam) {
+            exitCameraMode();
+        }
+        AiOperatorClient.LOGGER.info("[Camera] Выход из превью кадра → возврат к игроку.");
+    }
+
+    public boolean isPeeking() {
+        return isPeeking;
+    }
+
+    public float getPeekRemainingSec() {
+        if (!isPeeking) return 0f;
+        return Math.max(0f, (peekEndMs - System.currentTimeMillis()) / 1000f);
     }
 
     // ─── Tick ──────────────────────────────────────────────────────────────────
 
     public void tick() {
         if (!MinecraftBridge.isPlayerInWorld()) return;
+
+        if (isPeeking) {
+            if (System.currentTimeMillis() >= peekEndMs) {
+                stopPeek();
+            } else {
+                applyPosition();
+            }
+            return;
+        }
 
         if (isMoving) {
             tickMove();
@@ -366,6 +466,12 @@ public class CameraController {
     }
 
     private void applyPosition() {
+        pinnedX = currentX;
+        pinnedY = currentY;
+        pinnedZ = currentZ;
+        pinnedPitch = currentPitch;
+        pinnedYaw = currentYaw;
+        hasPinnedCamera = true;
         MinecraftBridge.execute(() -> {
             tryApplyViaFreecam(currentX, currentY, currentZ, currentPitch, currentYaw);
         });
@@ -449,6 +555,40 @@ public class CameraController {
         return new float[]{currentPitch, currentYaw};
     }
 
+    /** Позиция для мини-окошка превью-радара (сохраняет точку камеры даже на паузе .cam off). */
+    public double[] getPreviewPosition() {
+        if (isMoving || isOrbiting || freecamActive || isPeeking) {
+            return new double[]{currentX, currentY, currentZ};
+        }
+        if (hasPinnedCamera) {
+            return new double[]{pinnedX, pinnedY, pinnedZ};
+        }
+        return MinecraftBridge.getPlayerPos();
+    }
+
+    /** Углы взгляда для мини-окошка превью-радара. */
+    public float[] getPreviewRotation() {
+        if (isMoving || isOrbiting || freecamActive || isPeeking) {
+            return new float[]{currentPitch, currentYaw};
+        }
+        if (hasPinnedCamera) {
+            return new float[]{pinnedPitch, pinnedYaw};
+        }
+        return MinecraftBridge.getPlayerRot();
+    }
+
+    public long getRecordingElapsedSec() {
+        long obsSec = ObsLocalBridge.getInstance().getRecordingElapsedSec();
+        if (obsSec > 0L) return obsSec;
+        if (isRecording && recordingStartMs > 0L) {
+            return (System.currentTimeMillis() - recordingStartMs) / 1000L;
+        }
+        return 0L;
+    }
+
+    public boolean isMoving()        { return isMoving; }
+    public boolean isOrbiting()      { return isOrbiting; }
+    public boolean hasPinnedCamera() { return hasPinnedCamera; }
     public boolean isRecording()     { return isRecording; }
     public boolean isFreecamActive() { return freecamActive; }
     public String getCurrentShader() { return currentShader; }

@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "ai-operator-client",
   "version": "${version}",
-  "name": "AI Operator Client",
-  "description": "Fabric mod for AI camera operator — connects to the AI Operator Core via WebSocket and provides autonomous camera control for cinematic content creation.",
+  "name": "ИИ Оператор OBLIVION",
+  "description": "ИИ Оператор OBLIVION — Fabric мод для контент-мейкеров сервера OBLIVION (1.21.1 – 26.2). Всплывающие уведомления «как ачивка», автоподключение к серверному плагину OBLIVION, OBS-запись и автономное управление камерой через ИИ (MCP).",
   "authors": ["AriSnowie97"],
   "contact": {
     "sources": "https://github.com/AriSnowie97/ai_operator_for_OBLIVION"
@@ -20,6 +20,6 @@
   "depends": {
     "fabricloader": ">=0.15.0",
     "fabric-api": "*",
-    "minecraft": ">=1.21"
+    "minecraft": ">=1.21.1"
   }
 }
