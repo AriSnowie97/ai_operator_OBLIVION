@@ -165,9 +165,13 @@ public class InGameCommandHandler {
                 MinecraftBridge.printChatMessage("§7• Плагин сервера: " + (spb.isServerAttached()
                         ? "§a✓ Подключён (v" + spb.getServerPluginVersion() + ", роль: " + spb.getServerRole() + ")"
                         : "§eНет плагина на сервере (автономный режим)"));
+                boolean hasToken = wsClient.getConfig() != null
+                        && wsClient.getConfig().getToken() != null
+                        && !wsClient.getConfig().getToken().isBlank();
                 MinecraftBridge.printChatMessage("§7• Core-сервер (ИИ): " + (wsClient.isConnected()
                         ? "§a✓ Подключён §8(" + wsClient.getActiveCoreUrl() + ")"
-                        : "§c✗ Отключён"));
+                        : (hasToken ? "§c✗ Отключён §8(проверь SECRET_TOKEN / сервер)"
+                                    : "§c✗ Отключён §e(задайте core.token в config/aioperator.properties)")));
                 MinecraftBridge.printChatMessage("§7• OBS Studio (4455): " + (ObsLocalBridge.getInstance().isConnected()
                         ? "§a✓ Подключён"
                         : "§7Не найден"));

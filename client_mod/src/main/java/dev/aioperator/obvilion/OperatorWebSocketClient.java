@@ -61,7 +61,22 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
                     })
                     .exceptionally(t -> {
                         connected.set(false);
-                        AiOperatorClient.LOGGER.warn("[ИИ Оператор OBLIVION] ❌ Ошибка подключения: {}. Повтор через 3 сек...", t.getMessage());
+                        Throwable cause = (t instanceof java.util.concurrent.CompletionException && t.getCause() != null)
+                                ? t.getCause() : t;
+                        if (cause instanceof java.net.http.WebSocketHandshakeException whe && whe.getResponse() != null) {
+                            int status = whe.getResponse().statusCode();
+                            if (status == 403 || status == 401) {
+                                AiOperatorClient.LOGGER.warn(
+                                        "[ИИ Оператор OBLIVION] ❌ Core отклонил подключение (HTTP {}): проверь core.token в config/aioperator.properties и SECRET_TOKEN на сервере! Повтор через 5 сек...",
+                                        status);
+                            } else {
+                                AiOperatorClient.LOGGER.warn(
+                                        "[ИИ Оператор OBLIVION] ❌ Ошибка WebSocket handshake (HTTP {}). Повтор через 3 сек...",
+                                        status);
+                            }
+                        } else {
+                            AiOperatorClient.LOGGER.warn("[ИИ Оператор OBLIVION] ❌ Ошибка подключения: {}. Повтор через 3 сек...", cause.getMessage());
+                        }
                         scheduleReconnect();
                         return null;
                     });

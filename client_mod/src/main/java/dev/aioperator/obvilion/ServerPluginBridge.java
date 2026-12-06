@@ -86,8 +86,12 @@ public class ServerPluginBridge {
 
     private void setupCustomPayloadChannel() throws Exception {
         Class<?> registryClass = Class.forName("net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry");
-        Object playS2C = registryClass.getMethod("playS2C").invoke(null);
-        Object playC2S = registryClass.getMethod("playC2S").invoke(null);
+        // Fabric API 26.1+ переименовал playS2C()/playC2S() в clientboundPlay()/serverboundPlay()
+        Object playS2C = invokeFirstStaticNoArg(registryClass, "clientboundPlay", "playS2C");
+        Object playC2S = invokeFirstStaticNoArg(registryClass, "serverboundPlay", "playC2S");
+        if (playS2C == null || playC2S == null) {
+            throw new IllegalStateException("PayloadTypeRegistry play methods not found (clientboundPlay/playS2C)");
+        }
 
         Method registerMethod = null;
         for (Method m : registryClass.getMethods()) {
@@ -157,6 +161,21 @@ public class ServerPluginBridge {
         // Кэшируем методы отправки C2S пакетов
         this.cpnSendMethod = cpnClass.getMethod("send", customPayloadInterface);
         this.cpnCanSendMethod = cpnClass.getMethod("canSend", payloadIdClass);
+    }
+
+    private static Object invokeFirstStaticNoArg(Class<?> cls, String... methodNames) {
+        for (String name : methodNames) {
+            try {
+                Method m = cls.getMethod(name);
+                if (Modifier.isStatic(m.getModifiers())) {
+                    return m.invoke(null);
+                }
+            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable t) {
+                AiOperatorClient.LOGGER.debug("[PluginBridge] {}() error: {}", name, t.getMessage());
+            }
+        }
+        return null;
     }
 
     private Object createIdentifier(Class<?> idClass, String namespace, String path) {
@@ -328,12 +347,14 @@ public class ServerPluginBridge {
         helloSentForSession.set(false);
         serverPluginVersion = "";
 
-        // Через 1.5 сек после входа отправляем HELLO, если сервер поддерживает канал oblivion:ai_operator
-        scheduler.schedule(() -> {
-            if (!helloSentForSession.get() && canSendToServer()) {
-                sendHello();
-            }
-        }, 1500, TimeUnit.MILLISECONDS);
+        // Через 1.5 сек (и повторно через 4 сек — на случай прокси Velocity/Bungee) отправляем HELLO
+        for (long delayMs : new long[]{1500L, 4000L}) {
+            scheduler.schedule(() -> {
+                if (!serverAttached.get() && canSendToServer()) {
+                    sendHello();
+                }
+            }, delayMs, TimeUnit.MILLISECONDS);
+        }
     }
 
     private void onServerDisconnect() {
