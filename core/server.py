@@ -420,6 +420,7 @@ async def websocket_telemetry(websocket: WebSocket):
 
 @app.websocket("/ws/client")
 async def websocket_minecraft_client(websocket: WebSocket):
+    global _active_ai_tasks
     if not token_valid(websocket.headers.get("x-auth-token") or websocket.query_params.get("token")):
         await websocket.close(code=1008)
         return
