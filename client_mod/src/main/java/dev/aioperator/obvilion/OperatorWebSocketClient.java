@@ -203,6 +203,14 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
                     }
                 }
                 case "PAUSE_OPERATOR"    -> cameraController.setManualOverride(true);
+                case "PIN_CAMERA"        -> {
+                    if (cameraController.isManualOverride()) break;
+                    cameraController.pinCameraAtPlayer();
+                    double[] pin = cameraController.getPreviewPosition();
+                    MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§a📍 Камера поставлена здесь ("
+                            + Math.round(pin[0]) + ", " + Math.round(pin[1]) + ", " + Math.round(pin[2])
+                            + "). §7Можете свободно передвигаться, посмотреть кадр: .cam peek");
+                }
                 case "PEEK_CAMERA"       -> {
                     double secD = RemoteInput.number(packet, "seconds", 1.0, 30.0);
                     cameraController.toggleOrStartPeek(Double.isNaN(secD) ? 4.0f : (float) secD);

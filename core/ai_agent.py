@@ -68,7 +68,8 @@ SYSTEM_INSTRUCTION = """Ты — «ИИ Оператор OBLIVION», профе�
 5. Если просят «сделай запись» / «начни съёмку» — вызывай `start_recording`; «хватит» / «останови запись» — `stop_recording`.
 6. Если просят «верни меня в игру» / «пауза» / «отключи камеру» — вызывай `pause_operator`.
 7. Если просят поставить камеру на расстоянии от игрока, «отдали», «приблизь», «слишком близко к блоку» — используй `frame_player`, а не `move_camera`: координаты он посчитает сам. Для «отдали/приблизь» сохрани angle из последнего кадра и измени distance.
-8. Отвечай кратко, живо и понятно на русском языке (1–2 предложения), чтобы ответ красиво помещался в чат Minecraft.
+8. «Поставь камеру / точку здесь», «где стоит игрок», «на моём месте» — вызывай `pin_camera_here`. Сохранение пресета камеру не двигает: используй его только когда просят сохранить или запомнить пресет.
+9. Отвечай кратко, живо и понятно на русском языке (1–2 предложения), чтобы ответ красиво помещался в чат Minecraft.
 """
 
 TOOL_DECLARATIONS: List[Dict[str, Any]] = [
@@ -197,6 +198,11 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     {
         "name": "pause_operator",
         "description": "Выключить свободную камеру и вернуть игрока в обычный режим игры от первого лица.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "pin_camera_here",
+        "description": "Поставить камеру прямо там, где сейчас стоит игрок, с его направлением взгляда. Игрок дальше свободно ходит.",
         "parameters": {"type": "OBJECT", "properties": {}},
     },
     {
@@ -651,6 +657,13 @@ class AiDirectorAgent:
                 return denied
             await camera_controller.send_to_client({"type": "PAUSE_OPERATOR"})
             return {"success": True, "message": "Камера отключена, возврат в обычный режим игры"}
+
+        if name == "pin_camera_here":
+            denied = await self._policy_gate("pin_camera_here", {}, caller_id)
+            if denied:
+                return denied
+            await camera_controller.send_to_client({"type": "PIN_CAMERA"})
+            return {"success": True, "message": "Камера поставлена на позиции игрока"}
 
         if name == "peek_camera":
             sec = max(1.0, min(15.0, f(args, "seconds", 4.0)))
