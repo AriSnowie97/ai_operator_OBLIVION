@@ -462,6 +462,7 @@ async def websocket_minecraft_client(websocket: WebSocket):
                             _tv("player_y", 0.0, -COORD, COORD),
                             _tv("player_z", 0.0, -COORD, COORD),
                         )
+                    camera_controller.player_yaw = _tv("player_yaw", camera_controller.player_yaw, -36000, 36000)
                     camera_controller.status.fps = _tv("fps", 60.0, 0, 10000)
                     camera_controller.status.ping_ms = _tv("ping", 5.0, 0, 100000)
                     if "obs_connected" in pkt:

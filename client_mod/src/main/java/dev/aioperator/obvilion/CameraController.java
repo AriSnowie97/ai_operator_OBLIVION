@@ -34,8 +34,11 @@ public class CameraController {
     private volatile boolean isPeeking = false;
     private long peekEndMs = 0L;
 
+    private volatile int cameraGeneration = 0;  // растёт при каждом выходе из режима камеры
+
     // MOVE интерполяция
     private boolean isMoving = false;
+    private boolean announcePlacement = false;  // MOVE пришёл от ИИ: по прилёте сообщить игроку
     private double startX, startY, startZ;
     private double targetX, targetY, targetZ;
     private float startPitch, startYaw;
@@ -117,6 +120,7 @@ public class CameraController {
         moveElapsedTicks  = 0f;
         isMoving = true;
         isOrbiting = false;   // Прерываем орбиту если была
+        announcePlacement = true;
 
         AiOperatorClient.LOGGER.info("[Camera] MOVE → ({}, {}, {}) за {} сек", targetX, targetY, targetZ, duration);
     }
@@ -265,6 +269,7 @@ public class CameraController {
     }
 
     private void startMoveTransition(float ticks) {
+        announcePlacement = false;
         if (startX == 0 && startY == 0 && startZ == 0) {
             double[] p = MinecraftBridge.getPlayerPos();
             float[] r = MinecraftBridge.getPlayerRot();
@@ -337,17 +342,22 @@ public class CameraController {
         peekEndMs = 0L;
         isMoving = false;
         isOrbiting = false;
-        try {
-            if (FabricLoader.getInstance().isModLoaded("freecam")) {
-                Class<?> freecamClass = Class.forName("net.xolt.freecam.Freecam");
-                boolean isEnabled = (boolean) freecamClass.getMethod("isEnabled").invoke(null);
-                if (isEnabled) {
-                    freecamClass.getMethod("toggle").invoke(null);
+        // Отменяем уже поставленные в очередь applyPosition(), иначе они снова включат Freecam
+        cameraGeneration++;
+        // tick() идёт в своём потоке, а Freecam переключать нужно в игровом
+        MinecraftBridge.execute(() -> {
+            try {
+                if (FabricLoader.getInstance().isModLoaded("freecam")) {
+                    Class<?> freecamClass = Class.forName("net.xolt.freecam.Freecam");
+                    boolean isEnabled = (boolean) freecamClass.getMethod("isEnabled").invoke(null);
+                    if (isEnabled) {
+                        freecamClass.getMethod("toggle").invoke(null);
+                    }
                 }
-            }
-        } catch (Exception ignored) {}
-        freecamActive = false;
-        AiOperatorClient.LOGGER.info("[Camera] Выход из режима свободной камеры.");
+            } catch (Exception ignored) {}
+            freecamActive = false;
+            AiOperatorClient.LOGGER.info("[Camera] Выход из режима свободной камеры.");
+        });
     }
 
     public void handleEmergencyStop(JsonObject packet) {
@@ -482,7 +492,23 @@ public class CameraController {
         if (t >= 1.0f) {
             isMoving = false;
             AiOperatorClient.LOGGER.debug("[Camera] MOVE завершено.");
+            if (announcePlacement) {
+                announcePlacement = false;
+                onAiCameraPlaced();
+            }
         }
+    }
+
+    /** ИИ поставил камеру: сообщаем в чат и, если запись не идёт, возвращаем вид игроку. */
+    private void onAiCameraPlaced() {
+        boolean recording = isRecording || ObsLocalBridge.getInstance().isRecording();
+        if (!recording) {
+            exitCameraMode(); // точка камеры сохраняется, посмотреть можно через .cam peek
+        }
+        String coords = Math.round(currentX) + ", " + Math.round(currentY) + ", " + Math.round(currentZ);
+        MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§a📍 Камера поставлена (" + coords + "). "
+                + (recording ? "§7Идёт запись — вы можете свободно передвигаться."
+                             : "§7Можете свободно передвигаться, посмотреть кадр: .cam peek"));
     }
 
     private void tickOrbit() {
@@ -510,7 +536,9 @@ public class CameraController {
         pinnedPitch = currentPitch;
         pinnedYaw = currentYaw;
         hasPinnedCamera = true;
+        int generation = cameraGeneration;
         MinecraftBridge.execute(() -> {
+            if (generation != cameraGeneration) return; // из режима камеры уже вышли
             tryApplyViaFreecam(currentX, currentY, currentZ, currentPitch, currentYaw);
         });
     }

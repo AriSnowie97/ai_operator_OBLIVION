@@ -67,7 +67,8 @@ SYSTEM_INSTRUCTION = """Ты — «ИИ Оператор OBLIVION», профе�
 4. Если просят «поставь камеру спереди / сзади / сбоку / сверху» — используй `camera_preset_angle`.
 5. Если просят «сделай запись» / «начни съёмку» — вызывай `start_recording`; «хватит» / «останови запись» — `stop_recording`.
 6. Если просят «верни меня в игру» / «пауза» / «отключи камеру» — вызывай `pause_operator`.
-7. Отвечай кратко, живо и понятно на русском языке (1–2 предложения), чтобы ответ красиво помещался в чат Minecraft.
+7. Если просят поставить камеру на расстоянии от игрока, «отдали», «приблизь», «слишком близко к блоку» — используй `frame_player`, а не `move_camera`: координаты он посчитает сам. Для «отдали/приблизь» сохрани angle из последнего кадра и измени distance.
+8. Отвечай кратко, живо и понятно на русском языке (1–2 предложения), чтобы ответ красиво помещался в чат Minecraft.
 """
 
 TOOL_DECLARATIONS: List[Dict[str, Any]] = [
@@ -86,6 +87,22 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
                 "smoothing": {"type": "STRING", "description": "cinematic, linear, ease_in или ease_out"},
             },
             "required": ["x", "y", "z"],
+        },
+    },
+    {
+        "name": "frame_player",
+        "description": "Поставить камеру на заданном расстоянии от игрока с нужной стороны, объективом на игрока.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "angle": {
+                    "type": "STRING",
+                    "description": "Сторона относительно взгляда игрока",
+                    "enum": ["front", "back", "left", "right"],
+                },
+                "distance": {"type": "NUMBER", "description": "Расстояние по горизонтали в блоках (по умолчанию 6)"},
+                "height": {"type": "NUMBER", "description": "Высота над ногами игрока в блоках (по умолчанию 2.5)"},
+            },
         },
     },
     {
@@ -429,6 +446,7 @@ class AiDirectorAgent:
             f"- Игрок: {self._clean_name(player_name)} на координатах ({px:.1f}, {py:.1f}, {pz:.1f})\n"
             f"- Камера: ({pos.x:.1f}, {pos.y:.1f}, {pos.z:.1f}), pitch={pos.pitch:.1f}, yaw={pos.yaw:.1f}, FOV={pos.fov:.0f}\n"
             f"- Режим: {st.mode.value}, Клиент подключён: {st.client_connected}, OBS подключён: {st.obs_connected}, Идёт запись: {st.is_recording}\n"
+            f"- Последний кадр frame_player (angle, distance, height): {camera_controller.last_framing or 'нет'}\n"
             f"- Стоп-кран блокировка: {st.emergency_lock}\n"
             f"- Сохранённые пресеты: {', '.join(presets) if presets else 'нет'}\n"
         )
@@ -538,6 +556,28 @@ class AiDirectorAgent:
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
+
+        if name == "frame_player":
+            angle = str(args.get("angle", "back"))
+            offset = {"front": 0.0, "right": 90.0, "back": 180.0, "left": -90.0}.get(angle)
+            if offset is None:
+                raise ValueError("bad angle")
+            distance = min(max(f(args, "distance", 6.0), 2.0), 64.0)
+            height = min(max(f(args, "height", 2.5), -10.0), 40.0)
+            px, py, pz = camera_controller.get_player_position()
+            # Minecraft: yaw=0 смотрит в +Z, вектор взгляда = (-sin, cos)
+            rad = math.radians(camera_controller.player_yaw + offset)
+            x = px - math.sin(rad) * distance
+            z = pz + math.cos(rad) * distance
+            yaw = (camera_controller.player_yaw + offset + 360.0) % 360.0 - 180.0  # объектив на игрока
+            pitch = math.degrees(math.atan2(height - 1.0, distance))  # целимся в корпус
+            result = await camera_controller.move_camera(
+                x=x, y=py + height, z=z, pitch=pitch, yaw=yaw, duration=2.0,
+                smoothing="cinematic", caller_role=UserRole.AI_AGENT, caller_id=caller_id,
+            )
+            if result.get("success"):
+                camera_controller.last_framing = (angle, distance, height)
+            return result
 
         if name == "orbit_player":
             px, py, pz = camera_controller.get_player_position()

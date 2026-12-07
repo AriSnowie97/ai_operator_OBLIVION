@@ -26,6 +26,8 @@ class CameraController:
         self.status.position = CameraPosition(x=0.0, y=100.0, z=0.0, pitch=15.0, yaw=0.0, roll=0.0, fov=70.0)
         self.status.active_preset = "safe_spawn"
         self.player_position = (0.0, 100.0, 0.0)
+        self.player_yaw = 0.0
+        self.last_framing = None  # (angle, distance, height) последнего frame_player
         
         self.client_socket: Optional[WebSocket] = None
         self.telemetry_listeners: Set[WebSocket] = set()
