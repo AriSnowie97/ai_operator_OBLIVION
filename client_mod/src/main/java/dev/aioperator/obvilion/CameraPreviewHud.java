@@ -225,7 +225,7 @@ public final class CameraPreviewHud {
             // 4. Телеметрия камеры (3 компактные строки)
             double[] camPos = cam.getPreviewPosition();
             float[] camRot = cam.getPreviewRotation();
-            int fov = MinecraftBridge.getFov();
+            int fov = AiOperatorClient.cameraFov();
 
             int ty = ry + rh + 5;
             String coordsLine = String.format("Кам: %.0f, %.0f, %.0f", camPos[0], camPos[1], camPos[2]);
@@ -321,7 +321,7 @@ public final class CameraPreviewHud {
 
         // Конус обзора (FOV) камеры — два луча, показывающих, куда камера смотрит!
         // В Minecraft yaw=0 -> +Z (вниз на карте), yaw=90 -> -X (влево), yaw=180 -> -Z (вверх), yaw=270 -> +X (вправо)
-        double fovHalf = Math.max(15.0, Math.min(55.0, MinecraftBridge.getFov() * 0.45));
+        double fovHalf = Math.max(15.0, Math.min(55.0, AiOperatorClient.cameraFov() * 0.45));
         drawRay(graphics, camX, camY, cRot[1] - fovHalf, 16, rx + 2, ry + 2, rx + rw - 2, ry + rh - 2, COL_CAMERA_CONE);
         drawRay(graphics, camX, camY, cRot[1] + fovHalf, 16, rx + 2, ry + 2, rx + rw - 2, ry + rh - 2, COL_CAMERA_CONE);
         drawRay(graphics, camX, camY, cRot[1],           11, rx + 2, ry + 2, rx + rw - 2, ry + rh - 2, 0xCC22D3EE);

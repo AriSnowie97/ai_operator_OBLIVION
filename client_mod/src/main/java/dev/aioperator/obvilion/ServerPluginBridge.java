@@ -524,7 +524,7 @@ public class ServerPluginBridge {
                     double fovD = RemoteInput.number(pkt, "value", 30, 110);
                     if (Double.isNaN(fovD)) return;
                     int fov = (int) fovD;
-                    MinecraftBridge.setFov(fov);
+                    cam.setCameraFov(fov);
                     ToastNotifier.showCameraMode("FOV: " + fov + "°");
                 }
             }

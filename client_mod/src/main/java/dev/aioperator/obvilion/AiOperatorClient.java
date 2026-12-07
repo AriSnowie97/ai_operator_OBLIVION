@@ -68,6 +68,10 @@ public class AiOperatorClient implements ClientModInitializer {
         LOGGER.info("[ИИ Оператор OBLIVION] Инициализация завершена. Core: {}", config.getCoreUrl());
     }
 
+    public static int cameraFov() {
+        return wsClient != null ? wsClient.getCameraController().getCameraFov() : MinecraftBridge.getFov();
+    }
+
     public static OperatorWebSocketClient getWsClient() {
         return wsClient;
     }

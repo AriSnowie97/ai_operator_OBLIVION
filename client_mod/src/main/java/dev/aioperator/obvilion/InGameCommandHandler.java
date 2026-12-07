@@ -322,13 +322,13 @@ public class InGameCommandHandler {
                 if (parts.length > 1) {
                     try {
                         int fov = Math.max(30, Math.min(110, Integer.parseInt(parts[1])));
-                        MinecraftBridge.setFov(fov);
-                        MinecraftBridge.printChatMessage(prefix + "§d🔍 FOV установлен на " + fov + "°");
+                        cameraController.setCameraFov(fov);
+                        MinecraftBridge.printChatMessage(prefix + "§d🔍 FOV камеры: " + fov + "°");
                     } catch (Exception e) {
                         MinecraftBridge.printChatMessage("§cИспользование: .cam fov <число>");
                     }
                 } else {
-                    MinecraftBridge.printChatMessage(prefix + "Текущий FOV: " + MinecraftBridge.getFov() + "°");
+                    MinecraftBridge.printChatMessage(prefix + "FOV камеры: " + cameraController.getCameraFov() + "°");
                 }
             }
             case "free" -> {

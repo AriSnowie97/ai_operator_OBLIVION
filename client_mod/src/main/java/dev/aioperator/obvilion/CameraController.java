@@ -36,6 +36,37 @@ public class CameraController {
 
     private volatile int cameraGeneration = 0;  // растёт при каждом выходе из режима камеры
 
+    // FOV камеры отдельно от FOV игрока: подменяем только пока смотрим через камеру
+    private volatile Integer cameraFov = null;       // null = как у игрока
+    private volatile Integer savedPlayerFov = null;  // не null = сейчас стоит FOV камеры
+
+    public void setCameraFov(int fov) {
+        cameraFov = fov;
+        MinecraftBridge.execute(() -> {
+            if (freecamActive) applyCameraFov();
+        });
+    }
+
+    public int getCameraFov() {
+        Integer fov = cameraFov;
+        if (fov != null) return fov;
+        Integer player = savedPlayerFov;
+        return player != null ? player : MinecraftBridge.getFov();
+    }
+
+    // Оба метода вызываются только в игровом потоке
+    private void applyCameraFov() {
+        if (cameraFov == null) return;
+        if (savedPlayerFov == null) savedPlayerFov = MinecraftBridge.getFov();
+        MinecraftBridge.setFov(cameraFov);
+    }
+
+    private void restorePlayerFov() {
+        if (savedPlayerFov == null) return;
+        MinecraftBridge.setFov(savedPlayerFov);
+        savedPlayerFov = null;
+    }
+
     // MOVE интерполяция
     private boolean isMoving = false;
     private boolean announcePlacement = false;  // MOVE пришёл от ИИ: по прилёте сообщить игроку
@@ -303,7 +334,7 @@ public class CameraController {
         if (Double.isNaN(fovD)) return;
         float fov = (float) fovD;
         fov = Math.max(30f, Math.min(110f, fov));
-        MinecraftBridge.setFov((int) fov);
+        setCameraFov((int) fov);
         AiOperatorClient.LOGGER.info("[Camera] SET_FOV → {}°", fov);
     }
 
@@ -356,6 +387,7 @@ public class CameraController {
                 }
             } catch (Exception ignored) {}
             freecamActive = false;
+            restorePlayerFov();
             AiOperatorClient.LOGGER.info("[Camera] Выход из режима свободной камеры.");
         });
     }
@@ -452,6 +484,16 @@ public class CameraController {
 
     public void tick() {
         if (!MinecraftBridge.isPlayerInWorld()) return;
+
+        // Freecam могли выключить его же клавишей — тогда тоже возвращаем FOV игрока
+        if (savedPlayerFov != null) {
+            MinecraftBridge.execute(() -> {
+                try {
+                    Class<?> freecamClass = Class.forName("net.xolt.freecam.Freecam");
+                    if (!(boolean) freecamClass.getMethod("isEnabled").invoke(null)) restorePlayerFov();
+                } catch (Exception ignored) {}
+            });
+        }
 
         if (isPeeking) {
             if (System.currentTimeMillis() >= peekEndMs) {
@@ -562,6 +604,8 @@ public class CameraController {
             } else {
                 freecamActive = true;
             }
+
+            applyCameraFov();
 
             // 2. Убеждаемся, что управление остаётся у игрока (чтобы игрок мог ходить/бегать/играть)
             boolean isPlayerControl = (boolean) freecamClass.getMethod("isPlayerControlEnabled").invoke(null);

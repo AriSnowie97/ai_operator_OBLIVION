@@ -290,7 +290,7 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
             telemetry.addProperty("player_z", playerPos[2]);
             telemetry.addProperty("player_yaw", MinecraftBridge.getPlayerRot()[1]);
             telemetry.addProperty("roll", 0.0f);
-            telemetry.addProperty("fov", MinecraftBridge.getFov());
+            telemetry.addProperty("fov", cameraController.getCameraFov());
             telemetry.addProperty("fps", MinecraftBridge.getFps());
             telemetry.addProperty("ping", 0);
             telemetry.addProperty("is_recording", ObsLocalBridge.getInstance().isRecording() || cameraController.isRecording());
