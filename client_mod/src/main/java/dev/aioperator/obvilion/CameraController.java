@@ -33,8 +33,6 @@ public class CameraController {
     // Режим быстрого предпросмотра кадра (.cam peek)
     private volatile boolean isPeeking = false;
     private long peekEndMs = 0L;
-    private boolean peekPrevManualOverride = false;
-    private boolean peekPrevFreecam = false;
 
     // MOVE интерполяция
     private boolean isMoving = false;
@@ -334,6 +332,9 @@ public class CameraController {
     }
 
     public void exitCameraMode() {
+        // Сбрасываем превью, иначе tick() снова включит Freecam (.cam off / стоп-кран во время peek)
+        isPeeking = false;
+        peekEndMs = 0L;
         isMoving = false;
         isOrbiting = false;
         try {
@@ -381,6 +382,7 @@ public class CameraController {
 
     /** Ставит маркер камеры на текущих координатах игрока (игрок продолжает играть от 1-го лица). */
     public void pinCameraAtPlayer() {
+        exitCameraMode();
         double[] p = MinecraftBridge.getPlayerPos();
         float[] r = MinecraftBridge.getPlayerRot();
         pinnedX = p[0];
@@ -407,8 +409,6 @@ public class CameraController {
         float[] rot = getPreviewRotation();
         float clampedSec = Float.isFinite(durationSec) ? Math.max(1.0f, Math.min(30.0f, durationSec)) : 4.0f;
 
-        peekPrevManualOverride = manualOverride;
-        peekPrevFreecam = freecamActive;
         isPeeking = true;
         peekEndMs = System.currentTimeMillis() + (long) (clampedSec * 1000f);
 
@@ -424,12 +424,8 @@ public class CameraController {
 
     public void stopPeek() {
         if (!isPeeking) return;
-        isPeeking = false;
-        peekEndMs = 0L;
-        manualOverride = peekPrevManualOverride;
-        if (!peekPrevFreecam) {
-            exitCameraMode();
-        }
+        // Всегда возвращаем к персонажу, даже если Freecam был включён до превью (.cam tp / пресеты)
+        exitCameraMode();
         AiOperatorClient.LOGGER.info("[Camera] Выход из превью кадра → возврат к игроку.");
     }
 
