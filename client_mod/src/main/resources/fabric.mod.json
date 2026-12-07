@@ -3,7 +3,7 @@
   "id": "ai-operator-client",
   "version": "${version}",
   "name": "ИИ Оператор OBLIVION",
-  "description": "ИИ Оператор OBLIVION — Fabric мод для контент-мейкеров сервера OBLIVION (1.21.1 – 26.2). Всплывающие уведомления «как ачивка», автоподключение к серверному плагину OBLIVION, OBS-запись и автономное управление камерой через ИИ (MCP).",
+  "description": "ИИ Оператор OBLIVION — Fabric мод для контент-мейкеров сервера OBLIVION (26.1). Всплывающие уведомления «как ачивка», автоподключение к серверному плагину OBLIVION, OBS-запись и автономное управление камерой через ИИ (MCP).",
   "authors": ["AriSnowie97"],
   "contact": {
     "sources": "https://github.com/AriSnowie97/ai_operator_for_OBLIVION"
@@ -20,6 +20,6 @@
   "depends": {
     "fabricloader": ">=0.15.0",
     "fabric-api": "*",
-    "minecraft": ">=1.21.1"
+    "minecraft": "~26.1"
   }
 }

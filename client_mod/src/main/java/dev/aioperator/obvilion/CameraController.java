@@ -403,6 +403,7 @@ public class CameraController {
     }
 
     public void startRecording() {
+        ReplayRecorder.start(getPreviewPosition(), getPreviewRotation());
         isRecording = true;
         if (recordingStartMs == 0L) {
             recordingStartMs = System.currentTimeMillis();
@@ -413,6 +414,7 @@ public class CameraController {
     }
 
     public void stopRecording() {
+        ReplayRecorder.stop();
         isRecording = false;
         recordingStartMs = 0L;
         ToastNotifier.showRecordingStopped();
@@ -495,6 +497,7 @@ public class CameraController {
     // ─── Tick ──────────────────────────────────────────────────────────────────
 
     public void tick() {
+        ReplayRecorder.tick(); // до проверки мира, чтобы закрыть файл после выхода с сервера
         if (!MinecraftBridge.isPlayerInWorld()) return;
 
         // Freecam могли выключить его же клавишей — тогда тоже возвращаем FOV игрока
