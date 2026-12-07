@@ -237,8 +237,8 @@ public class InGameCommandHandler {
                             MinecraftBridge.printChatMessage("§cНекорректные координаты (допустимы конечные числа в пределах мира)");
                             break;
                         }
-                        cameraController.moveToPosition(x, y, z, pitch, yaw, 1.5f);
-                        MinecraftBridge.printChatMessage(prefix + "§a🚀 Камера летит к (" + Math.round(x) + ", " + Math.round(y) + ", " + Math.round(z) + ")");
+                        cameraController.pinCameraAt(x, y, z, pitch, yaw);
+                        MinecraftBridge.printChatMessage(prefix + "§a📍 Камера поставлена (" + Math.round(x) + ", " + Math.round(y) + ", " + Math.round(z) + "). §7Посмотреть кадр: .cam peek");
                     } catch (Exception e) {
                         MinecraftBridge.printChatMessage("§cИспользование: .cam tp <X> <Y> <Z> [pitch] [yaw]");
                     }

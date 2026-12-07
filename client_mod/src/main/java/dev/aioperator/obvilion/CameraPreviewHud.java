@@ -344,6 +344,13 @@ public final class CameraPreviewHud {
         fill(graphics, camX - 2, camY - 2, camX + 3, camY + 3, camCol);
         fill(graphics, camX,     camY,     camX + 1, camY + 1, 0xFFFFFFFF);
 
+        // Подпись значка камеры (прижата к краям радара, чтобы не вылезала за рамку)
+        String camLabel = "Камера";
+        int labelW = 36; // ширина слова «Камера» в стандартном шрифте
+        int labelX = Math.max(rx + 2, Math.min(camX - labelW / 2, rx + rw - labelW - 2));
+        int labelY = camY + 15 < ry + rh ? camY + 6 : camY - 13;
+        drawText(graphics, font, camLabel, labelX, labelY, camCol);
+
         // Подпись Севера ("N") и дистанции до камеры
         drawText(graphics, font, "N", cx - 2, ry + 2, 0x88E2E8F0);
         String distText = String.format("%.0fм", dist3D);

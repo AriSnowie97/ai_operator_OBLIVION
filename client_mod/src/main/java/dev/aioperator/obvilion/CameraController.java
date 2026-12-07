@@ -441,6 +441,18 @@ public class CameraController {
         AiOperatorClient.LOGGER.info("[Camera] Точка камеры установлена на ({}, {}, {})", pinnedX, pinnedY, pinnedZ);
     }
 
+    /** Ставит маркер камеры в заданных координатах, не переключая вид игрока (.cam tp). */
+    public void pinCameraAt(double x, double y, double z, float pitch, float yaw) {
+        exitCameraMode();
+        currentX = pinnedX = x;
+        currentY = pinnedY = y;
+        currentZ = pinnedZ = z;
+        currentPitch = pinnedPitch = pitch;
+        currentYaw = pinnedYaw = yaw;
+        hasPinnedCamera = true;
+        AiOperatorClient.LOGGER.info("[Camera] Точка камеры установлена на ({}, {}, {})", x, y, z);
+    }
+
     /** Временно переключает взгляд на координаты камеры на durationSec секунд, затем возвращает к игре. */
     public boolean toggleOrStartPeek(float durationSec) {
         if (isPeeking) {
