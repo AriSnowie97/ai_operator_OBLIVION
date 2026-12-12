@@ -297,7 +297,8 @@ public class InGameCommandHandler {
                 MinecraftBridge.printChatMessage("§7• Повторы (Flashback): " + replayInfo
                         + " §8(" + ReplayPlayer.getInstance().listReplays().size() + " файл.)");
                 MinecraftBridge.printChatMessage("§7• Minecraft: §f" + MinecraftBridge.getGameVersion()
-                        + (MinecraftBridge.isFlashbackLoaded() ? " §d(+ Flashback)" : ""));
+                        + (MinecraftBridge.isFlashbackLoaded() ? " §d(+ Flashback)" : "")
+                        + (EmotecraftBridge.isAvailable() ? " §a(+ Emotecraft)" : ""));
             }
             case "toast" -> {
                 String text = parts.length > 1

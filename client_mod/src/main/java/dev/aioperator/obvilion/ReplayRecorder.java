@@ -57,6 +57,7 @@ public final class ReplayRecorder {
     public static final byte TYPE_STOP       = 5; // .cam rec stop
     public static final byte TYPE_PHASE_PLAY = 6; // переход из CONFIGURATION в PLAY
     public static final byte TYPE_META       = 7; // UTF-8 JSON с профилем и скином игрока
+    public static final byte TYPE_EMOTE      = 8; // событие Emotecraft (запуск/стоп эмоции игрока)
 
     public static final byte FLAG_SNEAKING = 1;
     public static final byte FLAG_SPRINTING = 2;
@@ -229,6 +230,27 @@ public final class ReplayRecorder {
         byte[] pPose = capturePlayerPose();
         if (pPose != null) {
             s.write(TYPE_PLAYER, pPose);
+        }
+        // Если игрок уже делает эмоцию Emotecraft в момент старта записи — сразу фиксируем её
+        byte[] activeEmote = EmotecraftBridge.captureActiveLocalEmote();
+        if (activeEmote != null) {
+            s.write(TYPE_EMOTE, activeEmote);
+        }
+    }
+
+    /** Сохраняет запуск своей эмоции Emotecraft во время записи клипа. */
+    public static void recordLocalEmoteRaw(byte[] emoteData) {
+        Session s = session;
+        if (s != null && s.marked && emoteData != null && emoteData.length > 0) {
+            s.write(TYPE_EMOTE, emoteData);
+        }
+    }
+
+    /** Сохраняет остановку своей эмоции Emotecraft во время записи клипа. */
+    public static void recordLocalEmoteStop() {
+        Session s = session;
+        if (s != null && s.marked) {
+            s.write(TYPE_EMOTE, EmotecraftBridge.encodeEmoteStop());
         }
     }
 

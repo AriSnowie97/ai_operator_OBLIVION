@@ -63,9 +63,10 @@ public class AiOperatorClient implements ClientModInitializer {
         CameraPreviewHud.getInstance().register(wsClient, config.isShowPreviewHud());
         CameraWorldRenderer.getInstance().register(wsClient);
 
-        // 6. Регистрируем внутриигровые команды чата (.cam / /cam)
+        // 6. Регистрируем внутриигровые команды чата (.cam / /cam), рекордер и мост Emotecraft
         InGameCommandHandler.register(wsClient);
         ReplayRecorder.register(); // повтор пишется с самого захода на сервер
+        EmotecraftBridge.register(); // запись и воспроизведение своих эмоций Emotecraft
 
         LOGGER.info("[ИИ Оператор OBLIVION] Инициализация завершена. Core: {}", config.getCoreUrl());
     }

@@ -345,6 +345,7 @@ public final class ReplayPlayer {
         if (s == null) return false;
         boolean nowPaused = !s.paused.get();
         s.paused.set(nowPaused);
+        EmotecraftBridge.setEntityEmotePaused(DOUBLE_ENTITY_ID, nowPaused);
         ToastNotifier.showCameraMode(nowPaused ? "Повтор на паузе" : "Повтор продолжен");
         return nowPaused;
     }
@@ -947,6 +948,8 @@ public final class ReplayPlayer {
                     if (s.autoRenderObs) {
                         sendViewerTeleport(ch, pIds, cx, cy, cz, cp, cyaw);
                     }
+                } else if (type == ReplayRecorder.TYPE_EMOTE && reachedClipStart) {
+                    EmotecraftBridge.handleReplayEmote(DOUBLE_ENTITY_ID, data);
                 }
             }
 
@@ -1046,6 +1049,7 @@ public final class ReplayPlayer {
     private void onClipEndReached(PlaybackSession s) {
         if (!s.finished.compareAndSet(false, true)) return;
         s.paused.set(true);
+        EmotecraftBridge.setEntityEmotePaused(DOUBLE_ENTITY_ID, true);
 
         if (s.obsRecordingStartedByRender) {
             s.obsRecordingStartedByRender = false;
