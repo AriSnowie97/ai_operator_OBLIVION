@@ -440,19 +440,26 @@ public class CameraController {
         currentZ = pinnedZ;
         currentPitch = pinnedPitch;
         currentYaw = pinnedYaw;
+        ReplayRecorder.recordCameraMove(new double[]{pinnedX, pinnedY, pinnedZ}, new float[]{pinnedPitch, pinnedYaw});
         AiOperatorClient.LOGGER.info("[Camera] Точка камеры установлена на ({}, {}, {})", pinnedX, pinnedY, pinnedZ);
     }
 
     /** Ставит маркер камеры в заданных координатах, не переключая вид игрока (.cam tp). */
     public void pinCameraAt(double x, double y, double z, float pitch, float yaw) {
         exitCameraMode();
+        setPinnedCamera(x, y, z, pitch, yaw);
+        ReplayRecorder.recordCameraMove(new double[]{x, y, z}, new float[]{pitch, yaw});
+        AiOperatorClient.LOGGER.info("[Camera] Точка камеры установлена на ({}, {}, {})", x, y, z);
+    }
+
+    /** Обновляет сохранённую точку камеры без выхода из текущего режима (используется ReplayPlayer). */
+    public void setPinnedCamera(double x, double y, double z, float pitch, float yaw) {
         currentX = pinnedX = x;
         currentY = pinnedY = y;
         currentZ = pinnedZ = z;
         currentPitch = pinnedPitch = pitch;
         currentYaw = pinnedYaw = yaw;
         hasPinnedCamera = true;
-        AiOperatorClient.LOGGER.info("[Camera] Точка камеры установлена на ({}, {}, {})", x, y, z);
     }
 
     /** Временно переключает взгляд на координаты камеры на durationSec секунд, затем возвращает к игре. */
@@ -593,6 +600,12 @@ public class CameraController {
         pinnedPitch = currentPitch;
         pinnedYaw = currentYaw;
         hasPinnedCamera = true;
+        if (ReplayRecorder.isClipMarked() && !ReplayPlayer.getInstance().isActive()) {
+            ReplayRecorder.recordCameraMove(
+                    new double[]{currentX, currentY, currentZ},
+                    new float[]{currentPitch, currentYaw}
+            );
+        }
         int generation = cameraGeneration;
         MinecraftBridge.execute(() -> {
             if (generation != cameraGeneration) return; // из режима камеры уже вышли

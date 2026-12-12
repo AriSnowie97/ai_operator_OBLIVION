@@ -235,10 +235,15 @@ public final class CameraPreviewHud {
             String rotLine = String.format("FOV %d° | %s", fov, modeLabel);
             drawText(graphics, font, rotLine, x + 6, ty + 11, COL_TEXT_WHITE);
 
-            // Нижняя строка: статус записи + таймер + OBS / Сервер
+            // Нижняя строка: статус повтора / записи + таймер + OBS / Сервер
             String statusLine;
+            String rightHint = ".cam peek";
             int statusCol;
-            if (recording) {
+            if (ReplayPlayer.getInstance().isActive()) {
+                statusLine = ReplayPlayer.getInstance().getStatusLine();
+                statusCol = COL_TEXT_CYAN;
+                rightHint = ".cam play";
+            } else if (recording) {
                 String timer = formatDuration(cam.getRecordingElapsedSec());
                 statusLine = (blinkOn ? "● " : "○ ") + "ЗАПИСЬ " + timer;
                 statusCol = COL_TEXT_RED;
@@ -249,7 +254,7 @@ public final class CameraPreviewHud {
                 statusCol = srv ? COL_TEXT_GREEN : COL_TEXT_MUTED;
             }
             drawText(graphics, font, statusLine, x + 6, ty + 22, statusCol);
-            drawText(graphics, font, ".cam peek", x + BOX_W - 50, ty + 22, COL_TEXT_MUTED);
+            drawText(graphics, font, rightHint, x + BOX_W - 50, ty + 22, COL_TEXT_MUTED);
 
         } catch (Throwable t) {
             AiOperatorClient.LOGGER.debug("[HUD] Ошибка рендера превью-окошка: {}", t.getMessage());
@@ -408,6 +413,7 @@ public final class CameraPreviewHud {
     }
 
     private static String resolveModeLabel(CameraController cam) {
+        if (ReplayPlayer.getInstance().isActive()) return "Повтор";
         if (cam.isPeeking())        return "Превью";
         if (cam.isOrbiting())       return "Орбита";
         if (cam.isMoving())         return "Полёт";

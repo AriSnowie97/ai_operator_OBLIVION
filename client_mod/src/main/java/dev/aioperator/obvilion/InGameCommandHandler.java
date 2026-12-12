@@ -158,6 +158,95 @@ public class InGameCommandHandler {
                     MinecraftBridge.printChatMessage(prefix + "§7⏹ Запись остановлена.");
                 }
             }
+            case "replays", "clips", "records" -> {
+                var list = ReplayPlayer.getInstance().listReplays();
+                if (list.isEmpty()) {
+                    MinecraftBridge.printChatMessage(prefix + "§7Сохранённых повторов (.aiorec) пока нет.");
+                    MinecraftBridge.printChatMessage("§7Запишите сцену на сервере командой §f.cam rec start §7→ §f.cam rec stop§7, затем §f.cam play§7!");
+                } else {
+                    MinecraftBridge.printChatMessage("§5§l=== ПОВТОРЫ OBLIVION (" + list.size() + ") ===");
+                    int limit = Math.min(list.size(), 10);
+                    for (int i = 0; i < limit; i++) {
+                        java.nio.file.Path p = list.get(i);
+                        long sizeKb = 0L;
+                        try { sizeKb = java.nio.file.Files.size(p) / 1024L; } catch (Exception ignored) {}
+                        String sizeStr = sizeKb >= 1024L
+                                ? String.format("%.1f МБ", sizeKb / 1024.0)
+                                : (sizeKb + " КБ");
+                        MinecraftBridge.printChatMessage("§d" + (i + 1) + ". §f" + p.getFileName() + " §7(" + sizeStr + ")");
+                    }
+                    MinecraftBridge.printChatMessage("§7Запустить: §f.cam play last §7или §f.cam play 1 §7| В OBS: §f.cam render last");
+                }
+            }
+            case "play", "replay", "watch" -> {
+                ReplayPlayer rp = ReplayPlayer.getInstance();
+                String playSub = parts.length > 1 ? parts[1].toLowerCase() : "last";
+                switch (playSub) {
+                    case "pause", "resume", "p" -> {
+                        if (!rp.isActive()) {
+                            MinecraftBridge.printChatMessage(prefix + "§7Повтор сейчас не запущен. Запустить: §f.cam play last");
+                        } else {
+                            boolean paused = rp.togglePause();
+                            MinecraftBridge.printChatMessage(prefix + (paused ? "§e⏸ Повтор на паузе." : "§a▶ Повтор продолжен."));
+                        }
+                    }
+                    case "speed", "sp" -> {
+                        if (!rp.isActive()) {
+                            MinecraftBridge.printChatMessage(prefix + "§7Повтор сейчас не запущен.");
+                        } else if (parts.length < 3) {
+                            MinecraftBridge.printChatMessage(prefix + "§7Текущая скорость: §f" + rp.getSpeed() + "x §7(напр. .cam play speed 0.5)");
+                        } else {
+                            try {
+                                double sp = Double.parseDouble(parts[2].replace(',', '.'));
+                                rp.setSpeed(sp);
+                                MinecraftBridge.printChatMessage(prefix + "§a⏩ Скорость повтора: §f" + rp.getSpeed() + "x");
+                            } catch (Exception e) {
+                                MinecraftBridge.printChatMessage("§cИспользование: .cam play speed <0.1..8.0>");
+                            }
+                        }
+                    }
+                    case "restart", "again" -> {
+                        if (!rp.isActive()) {
+                            MinecraftBridge.printChatMessage(prefix + "§7Повтор сейчас не запущен.");
+                        } else {
+                            rp.restart();
+                            MinecraftBridge.printChatMessage(prefix + "§a↺ Перезапуск повтора с начала...");
+                        }
+                    }
+                    case "stop", "exit", "quit", "close" -> {
+                        if (!rp.isActive()) {
+                            MinecraftBridge.printChatMessage(prefix + "§7Повтор уже остановлен.");
+                        } else {
+                            rp.stopPlayback(true);
+                            MinecraftBridge.printChatMessage(prefix + "§7⏹ Выход из режима повтора.");
+                        }
+                    }
+                    default -> {
+                        java.nio.file.Path file = rp.resolveReplayFile(playSub);
+                        if (file == null) {
+                            MinecraftBridge.printChatMessage(prefix + "§cПовтор «" + playSub + "» не найден. Список: §f.cam replays");
+                        } else {
+                            MinecraftBridge.printChatMessage(prefix + "§b🎬 Открываю повтор §f" + file.getFileName() + "§b...");
+                            rp.startPlayback(file, false);
+                        }
+                    }
+                }
+            }
+            case "render", "export" -> {
+                ReplayPlayer rp = ReplayPlayer.getInstance();
+                String query = parts.length > 1 ? parts[1] : "last";
+                java.nio.file.Path file = rp.resolveReplayFile(query);
+                if (file == null) {
+                    MinecraftBridge.printChatMessage(prefix + "§cПовтор «" + query + "» не найден. Список: §f.cam replays");
+                } else {
+                    if (!ObsLocalBridge.getInstance().isConnected()) {
+                        MinecraftBridge.printChatMessage(prefix + "§e⚠ OBS Studio (4455) не подключён — открою повтор с чистым экраном (можно включить запись OBS вручную).");
+                    } else {
+                        MinecraftBridge.printChatMessage(prefix + "§c🔴 Рендер в OBS: §f" + file.getFileName() + " §7(HUD скроется автоматически!)");
+                    }
+                    rp.startPlayback(file, true);
+                }
+            }
             case "status", "info" -> {
                 ServerPluginBridge spb = ServerPluginBridge.getInstance();
                 boolean rec = ObsLocalBridge.getInstance().isRecording() || cameraController.isRecording();
@@ -176,6 +265,13 @@ public class InGameCommandHandler {
                         ? "§a✓ Подключён"
                         : "§7Не найден"));
                 MinecraftBridge.printChatMessage("§7• Запись: " + (rec ? "§c● ИДЁТ ЗАПИСЬ" : "§7Остановлена"));
+                String replayInfo = ReplayPlayer.getInstance().isActive()
+                        ? "§b" + ReplayPlayer.getInstance().getStatusLine()
+                        : (ReplayRecorder.isSessionRecording()
+                                ? (ReplayRecorder.isClipMarked() ? "§c● Пишет клип (.aiorec)" : "§a✓ Буфер сессии активен")
+                                : "§7Ожидание");
+                MinecraftBridge.printChatMessage("§7• Повторы (Flashback): " + replayInfo
+                        + " §8(" + ReplayPlayer.getInstance().listReplays().size() + " файл.)");
                 MinecraftBridge.printChatMessage("§7• Minecraft: §f" + MinecraftBridge.getGameVersion()
                         + (MinecraftBridge.isFlashbackLoaded() ? " §d(+ Flashback)" : ""));
             }
@@ -347,8 +443,11 @@ public class InGameCommandHandler {
                 MinecraftBridge.printChatMessage("§d.cam hud [on|off|left|right|bottom] §7- мини-окошко превью и радара");
                 MinecraftBridge.printChatMessage("§d.cam peek [сек] §7- заглянуть в кадр камеры (4с) и вернуться к игре");
                 MinecraftBridge.printChatMessage("§d.cam set §7- поставить маркер камеры здесь (играя от 1-го лица)");
-                MinecraftBridge.printChatMessage("§d.cam rec [start|stop] §7- запись OBS + уведомление «как ачивка»");
-                MinecraftBridge.printChatMessage("§d.cam status / toast §7- статус плагина/OBS / тест ачивки");
+                MinecraftBridge.printChatMessage("§d.cam rec [start|stop] §7- запись повтора (.aiorec) + OBS + уведомление");
+                MinecraftBridge.printChatMessage("§b.cam replays §7- список сохранённых повторов (.aiorec)");
+                MinecraftBridge.printChatMessage("§b.cam play [last|№|pause|speed|restart|stop] §7- просмотр повтора (ты + камера)");
+                MinecraftBridge.printChatMessage("§b.cam render [last|№] §7- рендер повтора в OBS без HUD");
+                MinecraftBridge.printChatMessage("§d.cam status / toast §7- статус плагина/OBS/повторов / тест ачивки");
                 MinecraftBridge.printChatMessage("§a.cam off / on §7- пауза / возобновить ИИ-оператора");
                 MinecraftBridge.printChatMessage("§e.cam front / back / side / top §7- быстрые ракурсы");
                 MinecraftBridge.printChatMessage("§e.cam orbit [R] §7- запустить облёт вокруг вас");
