@@ -351,23 +351,13 @@ public class CameraController {
             return;
         }
 
-        MinecraftBridge.execute(() -> {
-            try {
-                Class<?> irisApi = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
-                Object instance = irisApi.getMethod("getInstance").invoke(null);
-                if ("none".equalsIgnoreCase(shaderpack)) {
-                    irisApi.getMethod("setShaderpackDisabled").invoke(instance);
-                } else {
-                    irisApi.getMethod("setCurrentShaderpack", String.class).invoke(instance, shaderpack);
-                }
-                currentShader = shaderpack;
-                AiOperatorClient.LOGGER.info("[Camera] SET_SHADER → {} ({})", shaderpack, profile);
-            } catch (ClassNotFoundException e) {
-                AiOperatorClient.LOGGER.warn("[Camera] Iris не установлен! Смена шейдеров недоступна.");
-            } catch (Exception e) {
-                AiOperatorClient.LOGGER.error("[Camera] Ошибка смены шейдера: {}", e.getMessage());
-            }
-        });
+        String applied = IrisShaderBridge.applyShaderPack(shaderpack);
+        if (applied != null) {
+            currentShader = applied;
+            AiOperatorClient.LOGGER.info("[Camera] SET_SHADER → {} ({})", applied, profile);
+        } else {
+            AiOperatorClient.LOGGER.warn("[Camera] Iris не установлен! Смена шейдеров недоступна.");
+        }
     }
 
     public void exitCameraMode() {

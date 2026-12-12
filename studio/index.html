@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OBLIVION Cinema Studio — Видеоредактор Повторов</title>
+<style>
+  :root {
+    --bg: #08060f;
+    --panel: #110d1e;
+    --panel2: #18122b;
+    --border: rgba(168, 85, 247, 0.28);
+    --accent: #a855f7;
+    --accent2: #22d3ee;
+    --danger: #ef4444;
+    --ok: #4ade80;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* ── Top Bar ─────────────────────────────────────────────────────────── */
+  .topbar {
+    height: 54px;
+    background: linear-gradient(90deg, #140d26, #0d0a1a);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    gap: 12px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+  }
+  .brand-dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: radial-gradient(circle, #e879f9, #9333ea);
+    box-shadow: 0 0 12px #a855f7;
+  }
+  .brand span { color: #d8b4fe; }
+  .badges { display: flex; gap: 8px; align-items: center; }
+  .badge {
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #1a1430;
+    border: 1px solid rgba(255,255,255,0.08);
+    color: var(--muted);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .badge.ok { color: var(--ok); border-color: rgba(74, 222, 128, 0.35); }
+  .badge.warn { color: #fbbf24; border-color: rgba(251, 191, 36, 0.35); }
+  .top-actions { display: flex; gap: 8px; }
+
+  button {
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    padding: 7px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    transition: all 0.15s ease;
+  }
+  button:hover { background: #261c42; border-color: var(--accent); }
+  button.primary {
+    background: linear-gradient(135deg, #9333ea, #6d28d9);
+    border-color: #c084fc;
+  }
+  button.primary:hover { filter: brightness(1.12); }
+  button.render-btn {
+    background: linear-gradient(135deg, #dc2626, #991b1b);
+    border-color: #f87171;
+  }
+  button.render-btn:hover { filter: brightness(1.14); }
+  button.cyan {
+    background: rgba(34, 211, 238, 0.14);
+    border-color: rgba(34, 211, 238, 0.5);
+    color: #67e8f9;
+  }
+  button.small { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+  button.active {
+    background: rgba(168, 85, 247, 0.32);
+    border-color: #d8b4fe;
+    box-shadow: 0 0 10px rgba(168, 85, 247, 0.25);
+  }
+
+  /* ── Main Workspace ─────────────────────────────────────────────────── */
+  .workspace {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 280px 1fr 320px;
+    min-height: 0;
+  }
+  .col {
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--panel);
+  }
+  .col:last-child { border-right: none; }
+  .section-head {
+    padding: 10px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: #c4b5fd;
+    border-bottom: 1px solid var(--border);
+    background: rgba(255,255,255,0.02);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .scroll::-webkit-scrollbar { width: 6px; }
+  .scroll::-webkit-scrollbar-thumb { background: rgba(168,85,247,0.35); border-radius: 3px; }
+
+  /* ── Cards ──────────────────────────────────────────────────────────── */
+  .card {
+    background: var(--panel2);
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 9px;
+    padding: 9px 10px;
+    transition: border-color 0.15s;
+  }
+  .card:hover { border-color: rgba(168,85,247,0.45); }
+  .card.selected {
+    border-color: var(--accent2);
+    background: rgba(34, 211, 238, 0.08);
+  }
+  .card-title { font-size: 13px; font-weight: 600; word-break: break-all; }
+  .card-sub { font-size: 11px; color: var(--muted); margin-top: 3px; display: flex; justify-content: space-between; }
+  .card-row { display: flex; gap: 6px; margin-top: 7px; }
+
+  .shader-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 10px; border-radius: 8px;
+    background: var(--panel2); border: 1px solid rgba(255,255,255,0.07);
+    cursor: pointer; font-size: 12px;
+  }
+  .shader-item:hover { border-color: var(--accent); }
+  .shader-item.active {
+    border-color: var(--ok);
+    background: rgba(74, 222, 128, 0.12);
+    color: #bbf7d0;
+  }
+
+  /* ── Center Monitor + Timeline ──────────────────────────────────────── */
+  .center {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: #0a0714;
+  }
+  .monitor-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 14px 16px 8px;
+    min-height: 0;
+  }
+  .monitor {
+    position: relative;
+    width: 100%;
+    max-width: 820px;
+    aspect-ratio: 16 / 9;
+    background: radial-gradient(circle at 50% 40%, #1d1238, #07050d 72%);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 14px 40px rgba(0,0,0,0.6);
+  }
+  .monitor video {
+    width: 100%; height: 100%; object-fit: contain; background: #000; display: none;
+  }
+  .monitor-placeholder {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 8px; color: var(--muted); text-align: center; padding: 20px;
+  }
+  .monitor-placeholder .big { font-size: 18px; font-weight: 700; color: #e9d5ff; }
+  .letterbox-bar {
+    position: absolute; left: 0; right: 0; height: 11%;
+    background: #000; z-index: 5; display: none;
+  }
+  .letterbox-bar.top { top: 0; }
+  .letterbox-bar.bottom { bottom: 0; }
+  .preview-overlay-layer {
+    position: absolute; inset: 0; pointer-events: none; z-index: 6;
+  }
+  .ov-box {
+    position: absolute;
+    padding: 6px 14px;
+    border-radius: 4px;
+    transition: opacity 0.15s;
+  }
+  .ov-pos-center { left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; }
+  .ov-pos-top { left: 50%; top: 14%; transform: translateX(-50%); text-align: center; }
+  .ov-pos-bottom { left: 50%; bottom: 14%; transform: translateX(-50%); text-align: center; }
+  .ov-pos-lower_third { left: 4%; bottom: 15%; text-align: left; }
+  .ov-style-neon {
+    background: rgba(13, 9, 22, 0.72);
+    border-bottom: 2px solid #a855f7;
+  }
+  .ov-pos-lower_third.ov-style-neon {
+    border-bottom: none;
+    border-left: 3px solid #a855f7;
+  }
+  .ov-style-subtitle { background: rgba(0, 0, 0, 0.68); }
+  .ov-style-cinema { background: transparent; text-shadow: 0 2px 10px rgba(0,0,0,0.95); }
+
+  .transport {
+    width: 100%;
+    max-width: 820px;
+    margin-top: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .transport-group { display: flex; align-items: center; gap: 6px; }
+  .timecode {
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    color: var(--accent2);
+    background: #0c0916;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(34,211,238,0.25);
+  }
+
+  /* ── Multi-track Timeline ───────────────────────────────────────────── */
+  .timeline-pane {
+    height: 215px;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+  }
+  .tracks {
+    flex: 1;
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    position: relative;
+    overflow-y: auto;
+  }
+  .track {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    align-items: center;
+    gap: 10px;
+  }
+  .track-label { font-size: 12px; font-weight: 600; color: #cbd5e1; }
+  .track-lane {
+    position: relative;
+    height: 36px;
+    background: #0b0816;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 7px;
+    overflow: hidden;
+  }
+  .playhead {
+    position: absolute;
+    top: 0; bottom: 0;
+    width: 2px;
+    background: var(--accent2);
+    box-shadow: 0 0 8px var(--accent2);
+    z-index: 4;
+    pointer-events: none;
+  }
+  .kf-diamond {
+    position: absolute;
+    top: 50%;
+    width: 12px; height: 12px;
+    background: #facc15;
+    border: 2px solid #fff;
+    transform: translate(-50%, -50%) rotate(45deg);
+    cursor: pointer;
+    z-index: 3;
+  }
+  .txt-bar {
+    position: absolute;
+    top: 4px; bottom: 4px;
+    background: linear-gradient(90deg, rgba(168,85,247,0.75), rgba(56,189,248,0.65));
+    border: 1px solid #e9d5ff;
+    border-radius: 5px;
+    padding: 0 6px;
+    font-size: 11px;
+    line-height: 26px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    z-index: 3;
+  }
+
+  /* ── Inspector Forms ────────────────────────────────────────────────── */
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+  .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
+  input[type="text"], input[type="number"], select {
+    background: #0b0816;
+    border: 1px solid rgba(255,255,255,0.12);
+    color: var(--text);
+    padding: 6px 8px;
+    border-radius: 7px;
+    font-size: 12px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .tabs { display: flex; border-bottom: 1px solid var(--border); }
+  .tab {
+    flex: 1; text-align: center; padding: 9px; font-size: 12px; font-weight: 700;
+    cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent;
+  }
+  .tab.active { color: #e9d5ff; border-bottom-color: var(--accent); background: rgba(168,85,247,0.1); }
+  .toast {
+    position: fixed; bottom: 18px; right: 18px;
+    background: #1e1038; border: 1px solid #c084fc;
+    color: #fff; padding: 10px 14px; border-radius: 10px;
+    font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 100;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">
+    <div class="brand-dot"></div>
+    OBLIVION <span>Cinema Studio</span>
+  </div>
+  <div class="badges">
+    <div id="b-mc" class="badge">Minecraft: —</div>
+    <div id="b-obs" class="badge">OBS: —</div>
+    <div id="b-shader" class="badge">Шейдер: —</div>
+  </div>
+  <div class="top-actions">
+    <button onclick="openSelectedReplay(false)" class="primary">▶ Открыть повтор</button>
+    <button onclick="openSelectedReplay(true)" class="render-btn">🎬 Рендер в OBS</button>
+    <button onclick="mcControl('stop')">⏹ Вернуться на сервер</button>
+  </div>
+</div>
+
+<div class="workspace">
+  <!-- LEFT PANEL: Replays, Shaders, OBS Videos -->
+  <div class="col">
+    <div class="tabs">
+      <div class="tab active" onclick="switchLeftTab('replays', this)">Повторы</div>
+      <div class="tab" onclick="switchLeftTab('shaders', this)">Шейдеры</div>
+      <div class="tab" onclick="switchLeftTab('videos', this)">Видео OBS</div>
+    </div>
+
+    <div id="left-replays" class="scroll"></div>
+    <div id="left-shaders" class="scroll" style="display:none;"></div>
+    <div id="left-videos" class="scroll" style="display:none;"></div>
+  </div>
+
+  <!-- CENTER: Monitor + Transport + Timeline -->
+  <div class="center">
+    <div class="monitor-wrap">
+      <div class="monitor" id="monitor">
+        <video id="video-player" controls></video>
+        <div class="monitor-placeholder" id="monitor-placeholder">
+          <div class="big" id="mon-title">Выберите повтор слева и нажмите «Открыть повтор»</div>
+          <div id="mon-sub">Здесь показывается живое превью титров, полос 21:9 и готовых видео из OBS</div>
+          <div style="margin-top:8px; display:flex; gap:8px;">
+            <button class="cyan small" onclick="previewVideoMode(false)">Режим превью титров</button>
+            <button class="small" onclick="openVideosFolder()">📂 Папка видео OBS</button>
+          </div>
+        </div>
+        <div class="letterbox-bar top" id="lb-top"></div>
+        <div class="letterbox-bar bottom" id="lb-bot"></div>
+        <div class="preview-overlay-layer" id="ov-layer"></div>
+      </div>
+
+      <div class="transport">
+        <div class="transport-group">
+          <button class="small" onclick="mcControl('pause')" id="btn-pause">⏯ Пауза</button>
+          <button class="small" onclick="mcControl('restart')">↺ Сначала</button>
+          <span class="timecode" id="timecode">00:00 / 00:00</span>
+        </div>
+        <div class="transport-group">
+          <button class="small sp-btn" onclick="setSpeed(0.25)">0.25x</button>
+          <button class="small sp-btn" onclick="setSpeed(0.5)">0.5x</button>
+          <button class="small sp-btn active" onclick="setSpeed(1)">1x</button>
+          <button class="small sp-btn" onclick="setSpeed(2)">2x</button>
+        </div>
+        <div class="transport-group">
+          <label style="font-size:11px; color:var(--muted);">FOV <b id="fov-val" style="color:#fff">55°</b></label>
+          <input type="range" id="fov-slider" min="30" max="110" value="55" style="width:90px" oninput="onFovInput(this.value)" onchange="mcControl('fov', Number(this.value))" />
+          <button class="small" id="btn-names" onclick="toggleNames()">Ники: СКРЫТЫ</button>
+          <button class="small" id="btn-lb" onclick="toggleLetterbox()">21:9: ВЫКЛ</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="timeline-pane">
+      <div class="section-head">
+        <span>Таймлайн режиссёра (Камера + Титры)</span>
+        <div style="display:flex; gap:6px;">
+          <button class="small cyan" onclick="captureKeyframe()">+ Захватить кадр из Minecraft</button>
+          <button class="small" onclick="saveProject()">💾 Сохранить проект</button>
+        </div>
+      </div>
+      <div class="tracks">
+        <div class="track">
+          <div class="track-label">🎥 Камера (<span id="tl-mode-lbl">RECORDED</span>)</div>
+          <div class="track-lane" id="lane-camera" onclick="scrubPreview(event)">
+            <div class="playhead" id="ph-1" style="left:0%"></div>
+          </div>
+        </div>
+        <div class="track">
+          <div class="track-label">📝 Титры / Текст</div>
+          <div class="track-lane" id="lane-text" onclick="scrubPreview(event)">
+            <div class="playhead" id="ph-2" style="left:0%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT INSPECTOR: Camera Animation & Text Editor -->
+  <div class="col">
+    <div class="tabs">
+      <div class="tab active" onclick="switchRightTab('camera', this)">🎥 Камера</div>
+      <div class="tab" onclick="switchRightTab('text', this)">📝 Текст / Титры</div>
+    </div>
+
+    <!-- Camera Tab -->
+    <div id="right-camera" class="scroll">
+      <div class="card">
+        <div class="field">
+          <label>Режим анимации камеры</label>
+          <select id="cam-mode" onchange="syncTimelineToMc()">
+            <option value="RECORDED">📼 По записи (.aiorec)</option>
+            <option value="FREE">🕊 Свободный полёт</option>
+            <option value="ORBIT">🌀 Вариант 1: Облёт игрока</option>
+            <option value="PATH">📍 Вариант 2: Пролёт по Keyframes (сплайн)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Orbit settings -->
+      <div class="card" id="box-orbit">
+        <div class="card-title" style="margin-bottom:8px; color:#d8b4fe;">🌀 Облёт вокруг игрока</div>
+        <div class="field">
+          <label>Цель (любой игрок в кадре или "me")</label>
+          <div style="display:flex; gap:6px;">
+            <select id="orbit-target-select" style="flex:1" onchange="document.getElementById('orbit-target').value=this.value; syncTimelineToMc()"></select>
+            <input type="text" id="orbit-target" value="me" style="width:95px" onchange="syncTimelineToMc()" />
+          </div>
+        </div>
+        <div class="row3">
+          <div class="field">
+            <label>Радиус (м)</label>
+            <input type="number" id="orbit-radius" value="5.5" step="0.5" min="1.5" max="40" onchange="syncTimelineToMc()" />
+          </div>
+          <div class="field">
+            <label>Скор. (°/с)</label>
+            <input type="number" id="orbit-speed" value="28" step="5" min="-180" max="180" onchange="syncTimelineToMc()" />
+          </div>
+          <div class="field">
+            <label>Высота (м)</label>
+            <input type="number" id="orbit-height" value="1.8" step="0.3" min="-4" max="20" onchange="syncTimelineToMc()" />
+          </div>
+        </div>
+        <button class="primary small" style="width:100%" onclick="applyOrbitNow()">Включить облёт</button>
+      </div>
+
+      <!-- Keyframes list -->
+      <div class="card" id="box-keyframes">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <div class="card-title" style="color:#67e8f9;">📍 Ключевые точки (Keyframes)</div>
+          <button class="small" onclick="clearKeyframes()">Очистить</button>
+        </div>
+        <div style="font-size:11px; color:var(--muted); margin-bottom:8px;">
+          Подлетай в повторе к нужному кадру и нажимай «Захватить кадр» — камера сделает плавный Catmull-Rom пролёт!
+        </div>
+        <button class="cyan small" style="width:100%; margin-bottom:8px;" onclick="captureKeyframe()">+ Захватить текущий кадр</button>
+        <div id="kf-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+      </div>
+    </div>
+
+    <!-- Text / Titles Tab -->
+    <div id="right-text" class="scroll" style="display:none;">
+      <div class="card">
+        <div class="card-title" style="margin-bottom:8px; color:#d8b4fe;">📝 Добавить титр поверх видео</div>
+        <div class="field">
+          <label>Заголовок</label>
+          <input type="text" id="t-text" placeholder="OBLIVION: Глава I" />
+        </div>
+        <div class="field">
+          <label>Подзаголовок (необязательно)</label>
+          <input type="text" id="t-sub" placeholder="Сервер выживания • SylveonDIY" />
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>Начало (сек)</label>
+            <input type="number" id="t-start" value="0.5" step="0.5" min="0" />
+          </div>
+          <div class="field">
+            <label>Конец (сек)</label>
+            <input type="number" id="t-end" value="5.0" step="0.5" min="0.5" />
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>Позиция</label>
+            <select id="t-pos">
+              <option value="center">По центру</option>
+              <option value="lower_third">Нижняя треть (кино)</option>
+              <option value="bottom">Снизу</option>
+              <option value="top">Сверху</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Стиль</label>
+            <select id="t-style">
+              <option value="neon">Неон OBLIVION</option>
+              <option value="cinema">Чистое кино</option>
+              <option value="subtitle">Субтитры</option>
+            </select>
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>Цвет</label>
+            <input type="color" id="t-color" value="#ffffff" style="width:100%; height:30px; background:#0b0816; border:1px solid rgba(255,255,255,0.12); border-radius:6px;" />
+          </div>
+          <div class="field">
+            <label>Размер (1.0–3.0)</label>
+            <input type="number" id="t-scale" value="1.8" step="0.2" min="1.0" max="3.0" />
+          </div>
+        </div>
+        <button class="primary" style="width:100%" onclick="addTextOverlay()">+ Добавить титр на таймлайн</button>
+      </div>
+
+      <div id="text-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const state = {
+  mcConnected: false,
+  selectedReplay: null,
+  replays: [],
+  shaders: [],
+  videos: [],
+  currentShader: 'none',
+  players: ['me'],
+  replay: { active: false, paused: false, speed: 1, current_sec: 0, duration_sec: 15, file: '', hide_nametags: true },
+  timeline: {
+    camera_mode: 'RECORDED',
+    orbit_target: 'me',
+    orbit_radius: 5.5,
+    orbit_speed: 28,
+    orbit_height: 1.8,
+    letterbox: false,
+    keyframes: [],
+    texts: []
+  },
+  previewSec: 0,
+  videoMode: false
+};
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function fmtSize(bytes) {
+  if (!bytes) return '0 КБ';
+  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' МБ';
+  return Math.round(bytes / 1024) + ' КБ';
+}
+
+function switchLeftTab(tab, el) {
+  el.parentElement.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  el.classList.add('active');
+  ['replays', 'shaders', 'videos'].forEach(id => {
+    document.getElementById('left-' + id).style.display = id === tab ? 'flex' : 'none';
+  });
+}
+
+function switchRightTab(tab, el) {
+  el.parentElement.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  el.classList.add('active');
+  ['camera', 'text'].forEach(id => {
+    document.getElementById('right-' + id).style.display = id === tab ? 'flex' : 'none';
+  });
+}
+
+async function fetchLocal() {
+  try {
+    const r = await fetch('/api/local');
+    const data = await r.json();
+    if (!state.mcConnected) {
+      state.replays = data.replays || [];
+      state.shaders = data.shaders || [];
+    }
+    state.videos = data.videos || [];
+    if (!state.selectedReplay && state.replays.length) {
+      selectReplay(state.replays[0].name);
+    }
+    renderLeftPanels();
+  } catch (e) {}
+}
+
+async function pollMinecraft() {
+  try {
+    const r = await fetch('/mc/state');
+    const d = await r.json();
+    if (d && d.connected) {
+      state.mcConnected = true;
+      state.replays = d.replays || state.replays;
+      state.shaders = d.shaders || state.shaders;
+      state.currentShader = d.current_shader || 'none';
+      state.players = d.players || ['me'];
+      state.replay = d.replay || state.replay;
+
+      // Обновляем локальный таймлайн из Minecraft, если не редактируем поля прямо сейчас
+      if (d.timeline && !state._syncLock) {
+        state.timeline = d.timeline;
+        applyTimelineToInputs();
+      }
+      if (state.replay.active) {
+        state.previewSec = state.replay.current_sec || 0;
+      }
+
+      if (!state.selectedReplay && state.replays.length) {
+        selectReplay(state.replays[0].name);
+      }
+
+      document.getElementById('b-mc').textContent = `Minecraft ${d.mc_version || ''} ✓`;
+      document.getElementById('b-mc').className = 'badge ok';
+      document.getElementById('b-obs').textContent = d.obs_connected ? 'OBS Studio ✓' : 'OBS: не запущен';
+      document.getElementById('b-obs').className = d.obs_connected ? 'badge ok' : 'badge warn';
+      document.getElementById('b-shader').textContent = state.currentShader === 'none' ? 'Шейдер: выкл' : `✨ ${state.currentShader}`;
+      document.getElementById('b-shader').className = state.currentShader === 'none' ? 'badge' : 'badge ok';
+    } else {
+      throw new Error('offline');
+    }
+  } catch (e) {
+    state.mcConnected = false;
+    document.getElementById('b-mc').textContent = 'Minecraft: не запущен';
+    document.getElementById('b-mc').className = 'badge warn';
+  }
+  renderAll();
+}
+
+function applyTimelineToInputs() {
+  const tl = state.timeline;
+  document.getElementById('cam-mode').value = tl.camera_mode || 'RECORDED';
+  document.getElementById('orbit-target').value = tl.orbit_target || 'me';
+  document.getElementById('orbit-radius').value = tl.orbit_radius ?? 5.5;
+  document.getElementById('orbit-speed').value = tl.orbit_speed ?? 28;
+  document.getElementById('orbit-height').value = tl.orbit_height ?? 1.8;
+}
+
+function renderAll() {
+  renderLeftPanels();
+  renderPlayersSelect();
+  renderTimeline();
+  renderPreviewMonitor();
+  renderRightLists();
+
+  const dur = Math.max(1, state.replay.duration_sec || 15);
+  const cur = state.replay.active ? (state.replay.current_sec || 0) : state.previewSec;
+  document.getElementById('timecode').textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+  document.getElementById('btn-pause').textContent = state.replay.paused ? '▶ Продолжить' : '⏯ Пауза';
+  document.getElementById('btn-names').textContent = state.replay.hide_nametags ? 'Ники: СКРЫТЫ' : 'Ники: ВИДНЫ';
+  document.getElementById('btn-names').className = 'small' + (state.replay.hide_nametags ? ' active' : '');
+  document.getElementById('btn-lb').textContent = state.timeline.letterbox ? '21:9: ВКЛ' : '21:9: ВЫКЛ';
+  document.getElementById('btn-lb').className = 'small' + (state.timeline.letterbox ? ' active' : '');
+  document.getElementById('tl-mode-lbl').textContent = state.timeline.camera_mode;
+}
+
+function renderLeftPanels() {
+  // Replays
+  const rEl = document.getElementById('left-replays');
+  rEl.innerHTML = state.replays.length ? state.replays.map(r => `
+    <div class="card ${state.selectedReplay === r.name ? 'selected' : ''}" onclick="selectReplay('${r.name.replace(/'/g, "\\'")}')">
+      <div class="card-title">🎬 ${r.name}</div>
+      <div class="card-sub">
+        <span>${fmtSize(r.size_bytes)}</span>
+        <span>${r.modified_ms ? new Date(r.modified_ms).toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit'}) : ''}</span>
+      </div>
+      <div class="card-row">
+        <button class="small primary" onclick="event.stopPropagation(); selectReplay('${r.name.replace(/'/g, "\\'")}'); openSelectedReplay(false)">▶ Открыть</button>
+        <button class="small render-btn" onclick="event.stopPropagation(); selectReplay('${r.name.replace(/'/g, "\\'")}'); openSelectedReplay(true)">🔴 OBS</button>
+      </div>
+    </div>
+  `).join('') : '<div style="color:var(--muted); font-size:12px; padding:12px;">Нет файлов .aiorec. Запишите клип командой .cam rec start в Minecraft!</div>';
+
+  // Shaders
+  const sEl = document.getElementById('left-shaders');
+  const packs = ['none', ...state.shaders];
+  sEl.innerHTML = packs.map(p => {
+    const active = state.currentShader.toLowerCase() === p.toLowerCase();
+    const label = p === 'none' ? '🚫 Выключить шейдеры (Ваниль)' : `✨ ${p}`;
+    return `<div class="shader-item ${active ? 'active' : ''}" onclick="applyShader('${p.replace(/'/g, "\\'")}')">
+      <span>${label}</span>
+      <span>${active ? '✓' : ''}</span>
+    </div>`;
+  }).join('');
+
+  // Videos
+  const vEl = document.getElementById('left-videos');
+  vEl.innerHTML = state.videos.length ? state.videos.map(v => `
+    <div class="card" onclick="playObsVideo('${v.name.replace(/'/g, "\\'")}', ${v.streamable})">
+      <div class="card-title">🎞 ${v.name}</div>
+      <div class="card-sub">
+        <span>${fmtSize(v.size_bytes)}</span>
+        <span>${v.streamable ? '▶ В плеере' : '📂 В папке'}</span>
+      </div>
+    </div>
+  `).join('') : '<div style="color:var(--muted); font-size:12px; padding:12px;">В папке Videos пока нет записей OBS.</div>';
+}
+
+function renderPlayersSelect() {
+  const sel = document.getElementById('orbit-target-select');
+  const cur = document.getElementById('orbit-target').value;
+  sel.innerHTML = state.players.map(p =>
+    `<option value="${p}" ${p === cur ? 'selected' : ''}>${p === 'me' ? '⭐ Я (двойник)' : '👤 ' + p}</option>`
+  ).join('');
+}
+
+function renderTimeline() {
+  const dur = Math.max(1, state.replay.duration_sec || 15);
+  const cur = state.replay.active ? (state.replay.current_sec || 0) : state.previewSec;
+  const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+
+  const laneCam = document.getElementById('lane-camera');
+  laneCam.innerHTML = `<div class="playhead" style="left:${pct}%"></div>` +
+    (state.timeline.keyframes || []).map((k, i) => {
+      const kp = Math.max(2, Math.min(98, (k.time_sec / dur) * 100));
+      return `<div class="kf-diamond" style="left:${kp}%" title="Кадр #${i+1} (${k.time_sec.toFixed(1)}с, FOV ${k.fov}°)"></div>`;
+    }).join('');
+
+  const laneTxt = document.getElementById('lane-text');
+  laneTxt.innerHTML = `<div class="playhead" style="left:${pct}%"></div>` +
+    (state.timeline.texts || []).map(ov => {
+      const left = Math.max(0, Math.min(98, (ov.start_sec / dur) * 100));
+      const width = Math.max(4, Math.min(100 - left, ((ov.end_sec - ov.start_sec) / dur) * 100));
+      return `<div class="txt-bar" style="left:${left}%; width:${width}%" title="${ov.text} (${ov.start_sec}–${ov.end_sec}с)">${ov.text}</div>`;
+    }).join('');
+}
+
+function renderPreviewMonitor() {
+  document.getElementById('lb-top').style.display = state.timeline.letterbox ? 'block' : 'none';
+  document.getElementById('lb-bot').style.display = state.timeline.letterbox ? 'block' : 'none';
+
+  const monTitle = document.getElementById('mon-title');
+  const monSub = document.getElementById('mon-sub');
+  if (state.replay.active) {
+    monTitle.textContent = `▶ В Minecraft открыт: ${state.replay.file}`;
+    monSub.textContent = `Камера: ${state.timeline.camera_mode} · Шейдер: ${state.currentShader} · Титров: ${(state.timeline.texts || []).length}`;
+  } else if (state.selectedReplay) {
+    monTitle.textContent = `Выбран повтор: ${state.selectedReplay}`;
+    monSub.textContent = `Нажмите «▶ Открыть повтор» или «🎬 Рендер в OBS» — шейдеры и титры применятся автоматически`;
+  }
+
+  // Живое превью текстовых титров прямо на 16:9 мониторе!
+  const cur = state.replay.active ? (state.replay.current_sec || 0) : state.previewSec;
+  const layer = document.getElementById('ov-layer');
+  layer.innerHTML = (state.timeline.texts || [])
+    .filter(ov => cur >= ov.start_sec && cur <= ov.end_sec)
+    .map(ov => {
+      const fs = Math.round(14 * (ov.scale || 1.6));
+      return `<div class="ov-box ov-pos-${ov.position || 'center'} ov-style-${ov.style || 'neon'}">
+        <div style="font-size:${fs}px; font-weight:700; color:${ov.color || '#ffffff'};">${escapeHtml(ov.text)}</div>
+        ${ov.subtitle ? `<div style="font-size:12px; color:#e2e8f0; margin-top:2px;">${escapeHtml(ov.subtitle)}</div>` : ''}
+      </div>`;
+    }).join('');
+}
+
+function renderRightLists() {
+  const kfEl = document.getElementById('kf-list');
+  const kfs = state.timeline.keyframes || [];
+  kfEl.innerHTML = kfs.length ? kfs.map((k, i) => `
+    <div style="display:flex; justify-content:space-between; align-items:center; background:#0d0918; padding:6px 8px; border-radius:6px; font-size:11px;">
+      <span><b style="color:#facc15">#${i+1}</b> ${k.time_sec.toFixed(1)}с · (${Math.round(k.x)}, ${Math.round(k.y)}, ${Math.round(k.z)}) · ${k.fov}°</span>
+      <button class="small" onclick="deleteKeyframe('${k.id}')">✕</button>
+    </div>
+  `).join('') : '<div style="font-size:11px; color:var(--muted);">Точек пока нет</div>';
+
+  const txtEl = document.getElementById('text-list');
+  const txts = state.timeline.texts || [];
+  txtEl.innerHTML = txts.map(ov => `
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <b style="font-size:12px; color:${ov.color || '#fff'}">${escapeHtml(ov.text)}</b>
+        <button class="small" onclick="deleteText('${ov.id}')">✕</button>
+      </div>
+      <div class="card-sub">
+        <span>${ov.start_sec}с → ${ov.end_sec}с</span>
+        <span>${ov.position} · ${ov.style}</span>
+      </div>
+    </div>
+  `).join('');
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+async function selectReplay(name) {
+  state.selectedReplay = name;
+  renderLeftPanels();
+  try {
+    const r = await fetch('/api/projects/load?replay=' + encodeURIComponent(name));
+    const d = await r.json();
+    if (d.ok && d.project && d.project.timeline) {
+      state.timeline = d.project.timeline;
+      applyTimelineToInputs();
+      await syncTimelineToMc();
+      showToast('Загружен сохранённый проект для ' + name);
+    }
+  } catch (e) {}
+  renderAll();
+}
+
+async function saveProject() {
+  const name = state.selectedReplay || state.replay.file || 'default';
+  await fetch('/api/projects/save', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ replay: name, shader: state.currentShader, timeline: state.timeline })
+  });
+  showToast('💾 Проект сохранён для ' + name);
+}
+
+async function syncTimelineToMc() {
+  state._syncLock = true;
+  state.timeline.camera_mode = document.getElementById('cam-mode').value;
+  state.timeline.orbit_target = document.getElementById('orbit-target').value || 'me';
+  state.timeline.orbit_radius = Number(document.getElementById('orbit-radius').value) || 5.5;
+  state.timeline.orbit_speed = Number(document.getElementById('orbit-speed').value) || 28;
+  state.timeline.orbit_height = Number(document.getElementById('orbit-height').value) || 1.8;
+
+  try {
+    await fetch('/mc/timeline', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(state.timeline)
+    });
+  } catch (e) {}
+  setTimeout(() => { state._syncLock = false; }, 400);
+  renderAll();
+}
+
+async function openSelectedReplay(autoRender) {
+  const file = state.selectedReplay || 'last';
+  await syncTimelineToMc();
+  const r = await fetch('/mc/play', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ file, render: autoRender, mode: state.timeline.camera_mode })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    showToast(autoRender ? '🔴 Рендер в OBS запущен!' : '▶ Повтор открыт в Minecraft!');
+  } else {
+    showToast('⚠ ' + (d.error || 'Не удалось открыть повтор'));
+  }
+}
+
+async function mcControl(action, value) {
+  const body = { action };
+  if (value !== undefined) body.value = value;
+  await fetch('/mc/control', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body)
+  });
+  if (action === 'stop') showToast('⏹ Возвращаем на сервер OBLIVION...');
+}
+
+function setSpeed(sp) {
+  document.querySelectorAll('.sp-btn').forEach(b => b.classList.toggle('active', b.textContent === sp + 'x'));
+  mcControl('speed', sp);
+}
+
+function onFovInput(val) {
+  document.getElementById('fov-val').textContent = val + '°';
+}
+
+function toggleNames() {
+  state.replay.hide_nametags = !state.replay.hide_nametags;
+  fetch('/mc/control', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ action: 'names', hide: state.replay.hide_nametags })
+  });
+  renderAll();
+}
+
+function toggleLetterbox() {
+  state.timeline.letterbox = !state.timeline.letterbox;
+  syncTimelineToMc();
+}
+
+async function applyShader(pack) {
+  const r = await fetch('/mc/shader', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ pack })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    state.currentShader = d.shader;
+    showToast(pack === 'none' ? 'Шейдеры выключены' : '✨ Включён шейдер: ' + d.shader);
+    renderLeftPanels();
+  } else {
+    showToast('⚠ Запустите Minecraft с Iris, чтобы переключить шейдеры');
+  }
+}
+
+function applyOrbitNow() {
+  document.getElementById('cam-mode').value = 'ORBIT';
+  syncTimelineToMc();
+  showToast('🌀 Облёт вокруг ' + (document.getElementById('orbit-target').value || 'me') + ' активирован!');
+}
+
+async function captureKeyframe() {
+  const r = await fetch('/mc/keyframe/capture', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({})
+  });
+  const d = await r.json();
+  if (d.ok) {
+    showToast(`📍 Кадр захвачен (t=${d.time_sec.toFixed(1)}с, FOV ${d.fov}°)`);
+    pollMinecraft();
+  } else {
+    showToast('⚠ ' + (d.error || 'Откройте повтор в Minecraft, чтобы захватить кадр'));
+  }
+}
+
+function deleteKeyframe(id) {
+  state.timeline.keyframes = (state.timeline.keyframes || []).filter(k => k.id !== id);
+  syncTimelineToMc();
+}
+
+function clearKeyframes() {
+  state.timeline.keyframes = [];
+  syncTimelineToMc();
+}
+
+function addTextOverlay() {
+  const text = document.getElementById('t-text').value.trim();
+  if (!text) { showToast('Введите текст заголовка!'); return; }
+  const ov = {
+    id: Math.random().toString(36).slice(2, 10),
+    text,
+    subtitle: document.getElementById('t-sub').value.trim(),
+    start_sec: Number(document.getElementById('t-start').value) || 0,
+    end_sec: Number(document.getElementById('t-end').value) || 5,
+    position: document.getElementById('t-pos').value,
+    style: document.getElementById('t-style').value,
+    color: document.getElementById('t-color').value,
+    scale: Number(document.getElementById('t-scale').value) || 1.8
+  };
+  state.timeline.texts = [...(state.timeline.texts || []), ov];
+  state.previewSec = ov.start_sec + 0.5;
+  document.getElementById('t-text').value = '';
+  document.getElementById('t-sub').value = '';
+  syncTimelineToMc();
+  showToast('📝 Титр добавлен и виден в Minecraft!');
+}
+
+function deleteText(id) {
+  state.timeline.texts = (state.timeline.texts || []).filter(t => t.id !== id);
+  syncTimelineToMc();
+}
+
+function scrubPreview(ev) {
+  const rect = ev.currentTarget.getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+  const dur = Math.max(1, state.replay.duration_sec || 15);
+  state.previewSec = frac * dur;
+  renderTimeline();
+  renderPreviewMonitor();
+}
+
+function previewVideoMode(on) {
+  state.videoMode = on;
+  const vp = document.getElementById('video-player');
+  const ph = document.getElementById('monitor-placeholder');
+  vp.style.display = on ? 'block' : 'none';
+  ph.style.display = on ? 'none' : 'flex';
+  if (!on) vp.pause();
+}
+
+function playObsVideo(name, streamable) {
+  if (!streamable) {
+    openVideosFolder();
+    showToast('Формат .mkv открывается через папку Videos (для плеера ставь MP4 в OBS)');
+    return;
+  }
+  const vp = document.getElementById('video-player');
+  vp.src = '/api/video/' + encodeURIComponent(name);
+  previewVideoMode(true);
+  vp.play().catch(() => {});
+  showToast('▶ Воспроизведение: ' + name);
+}
+
+function openVideosFolder() {
+  fetch('/api/open_videos_folder', { method: 'POST' });
+}
+
+fetchLocal();
+pollMinecraft();
+setInterval(pollMinecraft, 1000);
+setInterval(fetchLocal, 8000);
+</script>
+</body>
+</html>

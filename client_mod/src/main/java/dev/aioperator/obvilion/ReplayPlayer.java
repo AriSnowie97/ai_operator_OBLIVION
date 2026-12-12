@@ -388,6 +388,91 @@ public final class ReplayPlayer {
         return s != null ? s.speed : 1.0;
     }
 
+    public double getCurrentClipSec() {
+        PlaybackSession s = activeSession;
+        if (s == null || !s.running.get()) return 0.0;
+        return Math.max(0.0, (s.currentTimeMs - s.meta.clipStartMs) / 1000.0);
+    }
+
+    public double getClipDurationSec() {
+        PlaybackSession s = activeSession;
+        if (s == null) return 0.0;
+        return Math.max(0.1, s.meta.clipDurationMs() / 1000.0);
+    }
+
+    public String getCurrentFileName() {
+        PlaybackSession s = activeSession;
+        if (s != null && s.meta != null && s.meta.file != null) {
+            return s.meta.file.getFileName().toString();
+        }
+        return lastPlayedFile != null ? lastPlayedFile.getFileName().toString() : "";
+    }
+
+    /** Список игроков, видимых сейчас в сцене повтора (для авто-облёта вокруг любого игрока!). */
+    public List<String> listPlayersInScene() {
+        List<String> names = new ArrayList<>();
+        names.add("me");
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.level != null) {
+                for (var p : mc.level.players()) {
+                    String n = p.getScoreboardName();
+                    if (n != null && !n.isBlank() && !"OblivionCam".equalsIgnoreCase(n) && !names.contains(n)) {
+                        names.add(n);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return names;
+    }
+
+    /** Захватывает текущую позицию камеры зрителя (глаза + углы + FOV) как Keyframe для Catmull-Rom пролёта. */
+    public CinemaTimeline.Keyframe captureCurrentViewerKeyframe(Double explicitTimeSec) {
+        if (!MinecraftBridge.isPlayerInWorld()) return null;
+        double[] pos = MinecraftBridge.getPlayerPos();
+        float[] rot = MinecraftBridge.getPlayerRot();
+        int fov = MinecraftBridge.getFov();
+        double t = explicitTimeSec != null ? explicitTimeSec : getCurrentClipSec();
+        return CinemaTimeline.getInstance().addKeyframe(t, pos[0], pos[1] + 1.62, pos[2], rot[0], rot[1], fov);
+    }
+
+    /** Находит живые координаты выбранного игрока ("me" = наш двойник, либо любой другой игрок в кадре!). */
+    private double[] resolveTargetPlayerPos(String targetName) {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.level == null) return null;
+
+            String q = targetName != null ? targetName.trim() : "me";
+            if (q.isEmpty() || "me".equalsIgnoreCase(q) || "self".equalsIgnoreCase(q)) {
+                var ent = mc.level.getEntity(DOUBLE_ENTITY_ID);
+                if (ent != null) {
+                    return new double[]{ent.getX(), ent.getY(), ent.getZ()};
+                }
+                PlaybackSession s = activeSession;
+                if (s != null && s.meta != null && s.meta.initialPlayerPos != null) {
+                    return s.meta.initialPlayerPos;
+                }
+                return null;
+            }
+
+            // Поиск по точному имени, затем по части имени (без учёта регистра)
+            for (var p : mc.level.players()) {
+                String n = p.getScoreboardName();
+                if (n != null && n.equalsIgnoreCase(q)) {
+                    return new double[]{p.getX(), p.getY(), p.getZ()};
+                }
+            }
+            String lower = q.toLowerCase();
+            for (var p : mc.level.players()) {
+                String n = p.getScoreboardName();
+                if (n != null && !"OblivionCam".equalsIgnoreCase(n) && n.toLowerCase().contains(lower)) {
+                    return new double[]{p.getX(), p.getY(), p.getZ()};
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     public String getStatusLine() {
         PlaybackSession s = activeSession;
         if (s == null || !s.running.get()) return "";
@@ -572,6 +657,7 @@ public final class ReplayPlayer {
             s.obsRecordingStartedByRender = false;
             ObsLocalBridge.getInstance().stopRecording();
         }
+        CinemaOverlayHud.closeRenderOverlayIfOpen();
 
         // Берём реальный сохранённый FOV и F5 игрока (при выходе из повтора очищаем; при restart сохраняем!)
         final CameraType restoreCam = disconnectClient
@@ -1133,8 +1219,8 @@ public final class ReplayPlayer {
                     if (ws != null) {
                         ws.getCameraController().setPinnedCamera(cx, cy, cz, cp, cyaw);
                     }
-                    // В режиме авто-рендера (OBS) плавно двигаем камеру по записанным ключам
-                    if (s.autoRenderObs) {
+                    // В режиме RECORDED при рендере двигаем камеру по записанным ключам из файла
+                    if (s.autoRenderObs && CinemaTimeline.getInstance().getCameraMode() == CinemaTimeline.CameraMode.RECORDED) {
                         sendViewerTeleport(ch, pIds, cx, cy, cz, cp, cyaw);
                     }
                 } else if (type == ReplayRecorder.TYPE_EMOTE && reachedClipStart) {
@@ -1235,6 +1321,43 @@ public final class ReplayPlayer {
             }
         }
 
+        // 3б. Запускаем 50 Гц кино-драйвер камеры (Вариант 1: Облёт любого игрока | Вариант 2: Catmull-Rom Keyframes)
+        if (s.keepAliveExec != null && !s.keepAliveExec.isShutdown()) {
+            final int baseFov = targetReplayFov;
+            s.keepAliveExec.scheduleAtFixedRate(() -> {
+                if (!s.running.get() || s.paused.get() || !ch.isActive()) return;
+                CinemaTimeline tl = CinemaTimeline.getInstance();
+                CinemaTimeline.CameraMode mode = tl.getCameraMode();
+                if (mode != CinemaTimeline.CameraMode.ORBIT && mode != CinemaTimeline.CameraMode.PATH) {
+                    return;
+                }
+                double clipSec = getCurrentClipSec();
+                CinemaTimeline.CameraSample sample = null;
+                if (mode == CinemaTimeline.CameraMode.ORBIT) {
+                    double[] targetPos = resolveTargetPlayerPos(tl.getOrbitTarget());
+                    if (targetPos != null) {
+                        sample = tl.sampleOrbit(clipSec, targetPos, baseFov);
+                    }
+                } else if (mode == CinemaTimeline.CameraMode.PATH) {
+                    sample = tl.samplePath(clipSec, getClipDurationSec());
+                }
+                if (sample != null) {
+                    sendViewerTeleport(ch, pIds, sample.x, sample.y, sample.z, sample.pitch, sample.yaw);
+                    if (mode == CinemaTimeline.CameraMode.PATH) {
+                        final int sampleFov = sample.fov;
+                        MinecraftBridge.execute(() -> {
+                            try {
+                                Minecraft mc = Minecraft.getInstance();
+                                if (mc != null && mc.options != null) {
+                                    mc.options.fov().set(sampleFov);
+                                }
+                            } catch (Throwable ignored) {}
+                        });
+                    }
+                }
+            }, 40, 20, TimeUnit.MILLISECONDS);
+        }
+
         // 4. Авто-рендер в OBS (если запущено через .cam render)
         if (s.autoRenderObs) {
             MinecraftBridge.execute(() -> {
@@ -1246,13 +1369,15 @@ public final class ReplayPlayer {
                     }
                 } catch (Throwable ignored) {}
             });
+            CinemaOverlayHud.openRenderOverlayIfNeeded();
             ObsLocalBridge.getInstance().startRecording();
             s.obsRecordingStartedByRender = true;
-            AiOperatorClient.LOGGER.info("[ReplayPlayer] 🎬 Авто-рендер клипа в OBS начат!");
+            AiOperatorClient.LOGGER.info("[ReplayPlayer] 🎬 Авто-рендер клипа в OBS начат (режим: {})!",
+                    CinemaTimeline.getInstance().getCameraMode());
         } else {
             ToastNotifier.showCameraMode("Повтор: " + s.meta.file.getFileName());
             MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX
-                    + "§a▶ Повтор запущен! §7(.cam play pause | speed <0.5/1/2> | restart | stop)");
+                    + "§a▶ Повтор запущен! §7(.cam play pause | orbit <ник> | path | key add | stop)");
         }
     }
 
@@ -1267,6 +1392,7 @@ public final class ReplayPlayer {
             AiOperatorClient.LOGGER.info("[ReplayPlayer] 🎬 Рендер завершён! Остановлена запись OBS, возвращаемся на сервер...");
             // Ждём 450 мс (пока OBS допишет последний чистый кадр без HUD), возвращаем HUD/FOV и переходим обратно на сервер!
             TRANSITION_EXEC.schedule(() -> {
+                CinemaOverlayHud.closeRenderOverlayIfOpen();
                 restoreHud(s.prevHudHidden);
                 ToastNotifier.showCustom(MinecraftBridge.BRAND_TOAST_TITLE, "§a✓ Рендер готов! Возврат на сервер...");
                 stopPlayback(true, true);

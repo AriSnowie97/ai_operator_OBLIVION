@@ -271,6 +271,33 @@ public class InGameCommandHandler {
                                 ? "§a🎬 Ники над персонажами в повторе скрыты (кино-режим)."
                                 : "§eНики над персонажами в повторе показаны."));
                     }
+                    case "orbit" -> {
+                        String target = parts.length > 2 ? parts[2] : "me";
+                        double rad = 5.5;
+                        double spd = 28.0;
+                        if (parts.length > 3) {
+                            try { rad = Double.parseDouble(parts[3].replace(',', '.')); } catch (Exception ignored) {}
+                        }
+                        if (parts.length > 4) {
+                            try { spd = Double.parseDouble(parts[4].replace(',', '.')); } catch (Exception ignored) {}
+                        }
+                        CinemaTimeline.getInstance().configureOrbit(target, rad, spd, 1.8);
+                        MinecraftBridge.printChatMessage(prefix + "§a🌀 Режим повтора: ОБЛЁТ вокруг §f" + target
+                                + " §7(R=" + rad + "м, скорость " + spd + "°/с)");
+                    }
+                    case "path", "spline", "keys" -> {
+                        var kfs = CinemaTimeline.getInstance().getKeyframes();
+                        if (kfs.size() < 2) {
+                            MinecraftBridge.printChatMessage(prefix + "§eСначала добавьте хотя бы 2 точки пути: §f.cam key add");
+                        } else {
+                            CinemaTimeline.getInstance().setCameraMode(CinemaTimeline.CameraMode.PATH);
+                            MinecraftBridge.printChatMessage(prefix + "§a🎬 Режим повтора: ПРОЛЁТ по " + kfs.size() + " точкам (Catmull-Rom)!");
+                        }
+                    }
+                    case "free" -> {
+                        CinemaTimeline.getInstance().setCameraMode(CinemaTimeline.CameraMode.FREE);
+                        MinecraftBridge.printChatMessage(prefix + "§b🕊 Свободный полёт в повторе включён.");
+                    }
                     case "menu", "title" -> {
                         if (!rp.isActive()) {
                             MinecraftBridge.printChatMessage(prefix + "§7Повтор уже остановлен.");
@@ -291,18 +318,152 @@ public class InGameCommandHandler {
             }
             case "render", "export" -> {
                 ReplayPlayer rp = ReplayPlayer.getInstance();
-                String query = parts.length > 1 ? parts[1] : "last";
+                String query = "last";
+                int modeIdx = 1;
+                if (parts.length > 1 && !"orbit".equalsIgnoreCase(parts[1]) && !"path".equalsIgnoreCase(parts[1])) {
+                    query = parts[1];
+                    modeIdx = 2;
+                }
+                if (parts.length > modeIdx) {
+                    String m = parts[modeIdx].toLowerCase();
+                    if ("orbit".equals(m)) {
+                        String target = parts.length > modeIdx + 1 ? parts[modeIdx + 1] : "me";
+                        double rad = 5.5;
+                        if (parts.length > modeIdx + 2) {
+                            try { rad = Double.parseDouble(parts[modeIdx + 2].replace(',', '.')); } catch (Exception ignored) {}
+                        }
+                        CinemaTimeline.getInstance().configureOrbit(target, rad, 28.0, 1.8);
+                    } else if ("path".equals(m) || "keys".equals(m)) {
+                        CinemaTimeline.getInstance().setCameraMode(CinemaTimeline.CameraMode.PATH);
+                    }
+                }
                 java.nio.file.Path file = rp.resolveReplayFile(query);
                 if (file == null) {
                     MinecraftBridge.printChatMessage(prefix + "§cПовтор «" + query + "» не найден. Список: §f.cam replays");
                 } else {
                     if (!ObsLocalBridge.getInstance().isConnected()) {
-                        MinecraftBridge.printChatMessage(prefix + "§e⚠ OBS Studio (4455) не подключён — открою повтор с чистым экраном (можно включить запись OBS вручную).");
+                        MinecraftBridge.printChatMessage(prefix + "§e⚠ OBS Studio (4455) не подключён — открою повтор с чистым экраном.");
                     } else {
-                        MinecraftBridge.printChatMessage(prefix + "§c🔴 Рендер в OBS: §f" + file.getFileName() + " §7(HUD скроется автоматически!)");
+                        MinecraftBridge.printChatMessage(prefix + "§c🔴 Рендер в OBS: §f" + file.getFileName()
+                                + " §7(режим: §d" + CinemaTimeline.getInstance().getCameraMode() + "§7)");
                     }
                     rp.startPlayback(file, true);
                 }
+            }
+            case "key", "kf", "keyframe" -> {
+                String kSub = parts.length > 1 ? parts[1].toLowerCase() : "add";
+                CinemaTimeline tl = CinemaTimeline.getInstance();
+                switch (kSub) {
+                    case "add", "set", "+" -> {
+                        Double explicitT = null;
+                        if (parts.length > 2) {
+                            try { explicitT = Double.parseDouble(parts[2].replace(',', '.')); } catch (Exception ignored) {}
+                        }
+                        var kf = ReplayPlayer.getInstance().captureCurrentViewerKeyframe(explicitT);
+                        if (kf == null) {
+                            MinecraftBridge.printChatMessage(prefix + "§cНе удалось захватить позицию камеры.");
+                        } else {
+                            int count = tl.getKeyframes().size();
+                            if (count >= 2) tl.setCameraMode(CinemaTimeline.CameraMode.PATH);
+                            MinecraftBridge.printChatMessage(prefix + String.format(
+                                    "§a📍 Точка пути #%d добавлена (t=%.1fс, FOV=%d°) §7Всего: %d",
+                                    count, kf.timeSec, kf.fov, count));
+                        }
+                    }
+                    case "list", "ls" -> {
+                        var kfs = tl.getKeyframes();
+                        if (kfs.isEmpty()) {
+                            MinecraftBridge.printChatMessage(prefix + "§7Точек пути пока нет. Подлетите в нужный кадр и напишите §f.cam key add");
+                        } else {
+                            MinecraftBridge.printChatMessage("§5§l=== ТОЧКИ ПУТИ (KEYFRAMES) ===");
+                            for (int i = 0; i < kfs.size(); i++) {
+                                var k = kfs.get(i);
+                                MinecraftBridge.printChatMessage(String.format("§d%d. §f%.1fс §7(%.0f, %.0f, %.0f) FOV %d°",
+                                        i + 1, k.timeSec, k.x, k.y, k.z, k.fov));
+                            }
+                        }
+                    }
+                    case "del", "rm", "remove" -> {
+                        if (parts.length > 2) {
+                            try {
+                                int idx = Integer.parseInt(parts[2]);
+                                boolean ok = tl.removeKeyframeByIndex(idx);
+                                MinecraftBridge.printChatMessage(prefix + (ok ? "§eТочка #" + idx + " удалена." : "§cНет точки #" + idx));
+                            } catch (Exception e) {
+                                MinecraftBridge.printChatMessage("§cИспользование: .cam key del <номер>");
+                            }
+                        }
+                    }
+                    case "clear", "reset" -> {
+                        tl.clearKeyframes();
+                        tl.setCameraMode(CinemaTimeline.CameraMode.RECORDED);
+                        MinecraftBridge.printChatMessage(prefix + "§7Все точки пути (keyframes) очищены.");
+                    }
+                    default -> MinecraftBridge.printChatMessage(prefix + "§7Использование: §f.cam key add [сек] | list | del <№> | clear");
+                }
+            }
+            case "shader", "shaders" -> {
+                String sArg = parts.length > 1 ? args.substring(parts[0].length()).trim() : "list";
+                if ("list".equalsIgnoreCase(sArg) || "ls".equalsIgnoreCase(sArg)) {
+                    var packs = IrisShaderBridge.listShaderPacks();
+                    String cur = IrisShaderBridge.getCurrentShaderPack();
+                    MinecraftBridge.printChatMessage("§5§l=== ШЕЙДЕРЫ IRIS (активен: §d" + cur + "§5) ===");
+                    for (int i = 0; i < packs.size(); i++) {
+                        MinecraftBridge.printChatMessage("§d" + (i + 1) + ". §f" + packs.get(i));
+                    }
+                    MinecraftBridge.printChatMessage("§7Включить: §f.cam shader <название|off>");
+                } else {
+                    String applied = IrisShaderBridge.applyShaderPack(sArg);
+                    if (applied == null) {
+                        MinecraftBridge.printChatMessage(prefix + "§cIris не найден.");
+                    } else if ("none".equals(applied)) {
+                        MinecraftBridge.printChatMessage(prefix + "§7✨ Шейдеры Iris выключены.");
+                    } else {
+                        MinecraftBridge.printChatMessage(prefix + "§a✨ Включён шейдерпак: §f" + applied);
+                    }
+                }
+            }
+            case "text", "title" -> {
+                CinemaTimeline tl = CinemaTimeline.getInstance();
+                String tSub = parts.length > 1 ? parts[1].toLowerCase() : "list";
+                if ("clear".equals(tSub)) {
+                    tl.clearTextOverlays();
+                    MinecraftBridge.printChatMessage(prefix + "§7Все кино-титры очищены.");
+                } else if ("list".equals(tSub)) {
+                    var list = tl.getTextOverlays();
+                    if (list.isEmpty()) {
+                        MinecraftBridge.printChatMessage(prefix + "§7Титров нет. Добавить: §f.cam text add <текст>");
+                    } else {
+                        for (int i = 0; i < list.size(); i++) {
+                            var ov = list.get(i);
+                            MinecraftBridge.printChatMessage(String.format("§d%d. §f%s §7(%.1f–%.1fс, %s)",
+                                    i + 1, ov.text, ov.startSec, ov.endSec, ov.position));
+                        }
+                    }
+                } else {
+                    String content = "add".equals(tSub)
+                            ? (parts.length > 2 ? args.substring(args.toLowerCase().indexOf("add") + 3).trim() : "")
+                            : args.substring(parts[0].length()).trim();
+                    if (content.isBlank()) {
+                        MinecraftBridge.printChatMessage("§cИспользование: .cam text add <текст> | .cam text clear");
+                    } else {
+                        double start = ReplayPlayer.getInstance().isActive() ? ReplayPlayer.getInstance().getCurrentClipSec() : 0.0;
+                        tl.addTextOverlay(new CinemaTimeline.TextOverlay(content, "", start, start + 5.0, "center", "neon", 0xFFFFFFFF, 1.8f));
+                        MinecraftBridge.printChatMessage(prefix + "§a📝 Титр добавлен: §f" + content + " §7(0–5с, детальнее — в OBLIVION Cinema Studio)");
+                    }
+                }
+            }
+            case "letterbox", "cinema", "bars" -> {
+                CinemaTimeline tl = CinemaTimeline.getInstance();
+                String opt = parts.length > 1 ? parts[1].toLowerCase() : "toggle";
+                boolean now = switch (opt) {
+                    case "on" -> { tl.setLetterboxEnabled(true); yield true; }
+                    case "off" -> { tl.setLetterboxEnabled(false); yield false; }
+                    default -> { boolean n = !tl.isLetterboxEnabled(); tl.setLetterboxEnabled(n); yield n; }
+                };
+                MinecraftBridge.printChatMessage(prefix + (now
+                        ? "§a🎬 Киношные полосы 21:9 (Letterbox) включены!"
+                        : "§7Киношные полосы 21:9 выключены."));
             }
             case "status", "info" -> {
                 ServerPluginBridge spb = ServerPluginBridge.getInstance();
@@ -503,8 +664,10 @@ public class InGameCommandHandler {
                 MinecraftBridge.printChatMessage("§d.cam set / clear / model §7- поставить / убрать 3D-камеру в мире");
                 MinecraftBridge.printChatMessage("§d.cam rec [start|stop] §7- запись повтора (.aiorec) + OBS + уведомление");
                 MinecraftBridge.printChatMessage("§b.cam replays §7- список сохранённых повторов (.aiorec)");
-                MinecraftBridge.printChatMessage("§b.cam play [last|№|pause|speed|restart|stop] §7- просмотр повтора (ты + камера)");
-                MinecraftBridge.printChatMessage("§b.cam render [last|№] §7- рендер повтора в OBS без HUD");
+                MinecraftBridge.printChatMessage("§b.cam play [last|orbit <ник>|path|pause|speed|stop] §7- просмотр повтора");
+                MinecraftBridge.printChatMessage("§b.cam render [last] [orbit <ник> [R]|path] §7- рендер в OBS без HUD");
+                MinecraftBridge.printChatMessage("§d.cam key [add|list|del|clear] §7- точки пути (keyframes) для пролёта");
+                MinecraftBridge.printChatMessage("§d.cam shader [list|имя|off] / text / letterbox §7- шейдеры, титры и 21:9");
                 MinecraftBridge.printChatMessage("§d.cam status / toast §7- статус плагина/OBS/повторов / тест ачивки");
                 MinecraftBridge.printChatMessage("§a.cam off / on §7- пауза / возобновить ИИ-оператора");
                 MinecraftBridge.printChatMessage("§e.cam front / back / side / top §7- быстрые ракурсы");

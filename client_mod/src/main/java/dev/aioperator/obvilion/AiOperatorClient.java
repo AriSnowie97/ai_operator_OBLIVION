@@ -59,15 +59,17 @@ public class AiOperatorClient implements ClientModInitializer {
             }
         }, 100, 50, TimeUnit.MILLISECONDS);
 
-        // 5. Регистрируем мини-окошко превью-радара и 3D-модель поставленной камеры в мире
+        // 5. Регистрируем мини-окошко превью-радара, кино-титры и 3D-модель поставленной камеры в мире
         CameraPreviewHud.getInstance().register(wsClient, config.isShowPreviewHud());
+        CinemaOverlayHud.getInstance().register();
         CameraWorldRenderer.getInstance().register(wsClient);
 
-        // 6. Регистрируем внутриигровые команды чата (.cam / /cam), рекордер, плеер и мост Emotecraft
+        // 6. Регистрируем внутриигровые команды чата (.cam / /cam), рекордер, плеер, Emotecraft и локальный мост Cinema Studio
         InGameCommandHandler.register(wsClient);
         ReplayRecorder.register(); // повтор пишется с самого захода на сервер
         ReplayPlayer.getInstance().register(); // чистый возврат на сервер при ручном выходе (ESC -> Отключиться)
         EmotecraftBridge.register(); // запись и воспроизведение своих эмоций Emotecraft
+        StudioBridgeServer.getInstance().start(); // HTTP-мост (127.0.0.1:28420) для приложения OBLIVION Cinema Studio
 
         LOGGER.info("[ИИ Оператор OBLIVION] Инициализация завершена. Core: {}", config.getCoreUrl());
     }
