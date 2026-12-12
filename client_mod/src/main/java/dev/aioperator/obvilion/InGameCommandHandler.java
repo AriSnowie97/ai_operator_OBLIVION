@@ -30,13 +30,14 @@ public class InGameCommandHandler {
 
         ClientSendMessageEvents.ALLOW_CHAT.register(message -> {
             String trimmed = message.trim();
-            if (trimmed.equals(".aioper") || trimmed.startsWith(".aioper ")) {
-                String prompt = trimmed.replaceFirst("^\\.aioper", "").trim();
+            String norm = normalizePrefix(trimmed);
+            if (norm.equals(".aioper") || norm.startsWith(".aioper ")) {
+                String prompt = trimmed.replaceFirst("^[.юЮ][^\\s]+", "").trim();
                 handleAiChatPrompt(prompt, wsClient);
                 return false;
             }
-            if (trimmed.equals(".cam") || trimmed.startsWith(".cam ") || trimmed.equals(".op") || trimmed.startsWith(".op ")) {
-                String args = trimmed.replaceFirst("^\\.(cam|op)", "").trim();
+            if (norm.equals(".cam") || norm.startsWith(".cam ") || norm.equals(".op") || norm.startsWith(".op ")) {
+                String args = trimmed.replaceFirst("^[.юЮ][^\\s]+", "").trim();
                 handleCommand(args, cameraController, wsClient);
                 return false;
             }
@@ -45,13 +46,14 @@ public class InGameCommandHandler {
 
         ClientSendMessageEvents.ALLOW_COMMAND.register(command -> {
             String trimmed = command.trim();
-            if (trimmed.equals("aioper") || trimmed.startsWith("aioper ")) {
-                String prompt = trimmed.replaceFirst("^aioper", "").trim();
+            String norm = normalizePrefix("." + trimmed).substring(1);
+            if (norm.equals("aioper") || norm.startsWith("aioper ")) {
+                String prompt = trimmed.replaceFirst("^[^\\s]+", "").trim();
                 handleAiChatPrompt(prompt, wsClient);
                 return false;
             }
-            if (trimmed.equals("cam") || trimmed.startsWith("cam ")) {
-                String args = trimmed.replaceFirst("^cam", "").trim();
+            if (norm.equals("cam") || norm.startsWith("cam ")) {
+                String args = trimmed.replaceFirst("^[^\\s]+", "").trim();
                 handleCommand(args, cameraController, wsClient);
                 return false;
             }
@@ -59,6 +61,26 @@ public class InGameCommandHandler {
         });
 
         AiOperatorClient.LOGGER.info("[ИИ Оператор OBLIVION] Внутриигровые команды чата (.cam / /cam) зарегистрированы!");
+    }
+
+    /**
+     * Защита от случайной кириллицы в префиксе команды (напр. ".сam" с русской 'с', ".сам", ".кам", "юcam"),
+     * чтобы команда не улетала в общий чат сервера.
+     */
+    private static String normalizePrefix(String input) {
+        if (input == null || input.isEmpty()) return "";
+        int space = input.indexOf(' ');
+        String head = (space >= 0 ? input.substring(0, space) : input).toLowerCase();
+        if (head.startsWith("ю")) head = "." + head.substring(1);
+        head = head.replace('с', 'c')
+                   .replace('а', 'a')
+                   .replace('м', 'm')
+                   .replace('к', 'c')
+                   .replace('о', 'o')
+                   .replace('р', 'p')
+                   .replace('е', 'e');
+        if (head.equals(".каm") || head.equals(".kam")) head = ".cam";
+        return space >= 0 ? head + input.substring(space) : head;
     }
 
     private static void handleAiChatPrompt(String prompt, OperatorWebSocketClient wsClient) {
