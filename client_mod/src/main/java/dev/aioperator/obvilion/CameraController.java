@@ -42,6 +42,9 @@ public class CameraController {
 
     public void setCameraFov(int fov) {
         cameraFov = fov;
+        if (ReplayRecorder.isClipMarked() && !ReplayPlayer.getInstance().isActive()) {
+            ReplayRecorder.recordCameraMove(getPreviewPosition(), getPreviewRotation());
+        }
         MinecraftBridge.execute(() -> {
             if (freecamActive) applyCameraFov();
         });

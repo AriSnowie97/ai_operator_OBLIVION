@@ -18,6 +18,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
@@ -201,6 +202,7 @@ public final class ReplayPlayer {
         public final GameProfile actorProfile;
         public final double[] initialCameraPos;
         public final float[] initialCameraRot;
+        public final float initialCameraFov;
         public final double[] initialPlayerPos;
         public final float[] initialPlayerRot;
         public final long packetCount;
@@ -208,7 +210,7 @@ public final class ReplayPlayer {
         ReplayMetadata(Path file, int formatVersion, String mcVersion,
                        int clipStartMs, int clipStopMs, int lastTimeMs, boolean hasPhasePlay,
                        GameProfile actorProfile,
-                       double[] initialCameraPos, float[] initialCameraRot,
+                       double[] initialCameraPos, float[] initialCameraRot, float initialCameraFov,
                        double[] initialPlayerPos, float[] initialPlayerRot,
                        long packetCount) {
             this.file = file;
@@ -221,6 +223,7 @@ public final class ReplayPlayer {
             this.actorProfile = actorProfile;
             this.initialCameraPos = initialCameraPos;
             this.initialCameraRot = initialCameraRot;
+            this.initialCameraFov = initialCameraFov;
             this.initialPlayerPos = initialPlayerPos;
             this.initialPlayerRot = initialPlayerRot;
             this.packetCount = packetCount;
@@ -254,6 +257,7 @@ public final class ReplayPlayer {
         volatile boolean obsRecordingStartedByRender = false;
         volatile boolean prevHudHidden = false;
         volatile CameraType prevCameraType = null;
+        volatile Integer prevFov = null;
 
         PlaybackSession(ReplayMetadata meta, boolean autoRenderObs) {
             this.meta = meta;
@@ -261,14 +265,59 @@ public final class ReplayPlayer {
         }
     }
 
+    private static final ScheduledExecutorService TRANSITION_EXEC = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "ai-operator-replay-transition");
+        t.setDaemon(true);
+        return t;
+    });
+
     private volatile PlaybackSession activeSession;
     private volatile Path lastPlayedFile;
     private volatile ServerData returnServerData;
+    private volatile boolean registered = false;
 
     private ReplayPlayer() {}
 
     public static ReplayPlayer getInstance() {
         return INSTANCE;
+    }
+
+    /** Подписка на ручной выход из повтора (ESC -> Отключиться): чисто восстанавливает FOV/HUD и возвращает на сервер. */
+    public void register() {
+        if (registered) return;
+        registered = true;
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            PlaybackSession s = activeSession;
+            if (s != null && s.running.get()) {
+                // Пользователь сам нажал ESC -> Отключиться внутри повтора:
+                // аккуратно закрываем локальный сервер, возвращаем FOV/HUD/F5 и переподключаем на прежний сервер!
+                stopPlayback(false, true);
+                scheduleReconnectToPreviousServer();
+            }
+        });
+    }
+
+    private void scheduleReconnectToPreviousServer() {
+        ServerData back = this.returnServerData;
+        this.returnServerData = null;
+        if (back == null || back.ip == null || back.ip.isBlank()) return;
+        TRANSITION_EXEC.schedule(() -> MinecraftBridge.execute(() -> {
+            try {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc == null || mc.level != null || activeSession != null) return;
+                AiOperatorClient.LOGGER.info("[ReplayPlayer] Возвращаемся на сервер {}...", back.ip);
+                ConnectScreen.startConnecting(
+                        new TitleScreen(),
+                        mc,
+                        ServerAddress.parseString(back.ip),
+                        back,
+                        false,
+                        null
+                );
+            } catch (Throwable t) {
+                AiOperatorClient.LOGGER.warn("[ReplayPlayer] Не удалось переподключиться к {}: {}", back.ip, t.toString());
+            }
+        }), 650, TimeUnit.MILLISECONDS);
     }
 
     // ─── Публичное API управления ──────────────────────────────────────────────
@@ -394,21 +443,37 @@ public final class ReplayPlayer {
                 MinecraftBridge.execute(() -> {
                     try {
                         Minecraft mc = Minecraft.getInstance();
-                        // Запоминаем реальный сервер (OBLIVION), чтобы .cam play stop вернул прямо обратно на него!
+                        // Запоминаем реальный сервер (OBLIVION), чтобы после выхода или рендера вернуться прямо обратно!
                         ServerData currentSrv = mc.getCurrentServer();
                         if (currentSrv != null && currentSrv.ip != null && !currentSrv.ip.startsWith("127.0.0.1:")) {
                             this.returnServerData = currentSrv;
                         }
-                        if (mc.level != null) {
+                        boolean hadLevel = mc.level != null;
+                        if (hadLevel) {
                             mc.disconnect(new TitleScreen(), false);
                         }
-                        ServerAddress addr = new ServerAddress("127.0.0.1", session.port);
-                        ServerData data = new ServerData(
-                                "ИИ Оператор OBLIVION (Replay)",
-                                "127.0.0.1:" + session.port,
-                                ServerData.Type.OTHER
-                        );
-                        ConnectScreen.startConnecting(new TitleScreen(), mc, addr, data, false, null);
+                        Runnable doConnect = () -> MinecraftBridge.execute(() -> {
+                            try {
+                                Minecraft m = Minecraft.getInstance();
+                                if (m == null || activeSession != session) return;
+                                ServerAddress addr = new ServerAddress("127.0.0.1", session.port);
+                                ServerData data = new ServerData(
+                                        "ИИ Оператор OBLIVION (Replay)",
+                                        "127.0.0.1:" + session.port,
+                                        ServerData.Type.OTHER
+                                );
+                                ConnectScreen.startConnecting(new TitleScreen(), m, addr, data, false, null);
+                            } catch (Throwable t) {
+                                AiOperatorClient.LOGGER.error("[ReplayPlayer] Ошибка подключения к локальному реплею: {}", t.toString());
+                                stopPlayback(false, false);
+                            }
+                        });
+                        if (hadLevel) {
+                            // Даём 350 мс на чистое завершение disconnect / Xaero / voicechat / ресурс-паков
+                            TRANSITION_EXEC.schedule(doConnect, 350, TimeUnit.MILLISECONDS);
+                        } else {
+                            doConnect.run();
+                        }
                     } catch (Throwable t) {
                         AiOperatorClient.LOGGER.error("[ReplayPlayer] Ошибка подключения к локальному реплею: {}", t.toString());
                         stopPlayback(false, false);
@@ -452,6 +517,11 @@ public final class ReplayPlayer {
                 } catch (Throwable ignored) {}
             });
         }
+        if (s.prevFov != null) {
+            int restoreFov = s.prevFov;
+            s.prevFov = null;
+            MinecraftBridge.execute(() -> MinecraftBridge.setFov(restoreFov));
+        }
 
         if (s.keepAliveExec != null) {
             s.keepAliveExec.shutdownNow();
@@ -469,10 +539,6 @@ public final class ReplayPlayer {
         if (s.bossGroup != null) s.bossGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS);
 
         if (disconnectClient) {
-            ServerData back = reconnectPrevious ? this.returnServerData : null;
-            if (reconnectPrevious) {
-                this.returnServerData = null;
-            }
             MinecraftBridge.execute(() -> {
                 try {
                     Minecraft mc = Minecraft.getInstance();
@@ -482,16 +548,8 @@ public final class ReplayPlayer {
                     } else {
                         mc.setScreen(new TitleScreen());
                     }
-                    if (back != null && back.ip != null && !back.ip.isBlank()) {
-                        AiOperatorClient.LOGGER.info("[ReplayPlayer] Возвращаемся на сервер {}...", back.ip);
-                        ConnectScreen.startConnecting(
-                                new TitleScreen(),
-                                mc,
-                                ServerAddress.parseString(back.ip),
-                                back,
-                                false,
-                                null
-                        );
+                    if (reconnectPrevious) {
+                        scheduleReconnectToPreviousServer();
                     }
                 } catch (Throwable t) {
                     AiOperatorClient.LOGGER.warn("[ReplayPlayer] Ошибка при выходе из повтора: {}", t.toString());
@@ -537,6 +595,7 @@ public final class ReplayPlayer {
             GameProfile actorProfile = null;
             double[] camPos = null;
             float[] camRot = null;
+            float camFov = -1f;
             double[] firstPlayerPos = null;
             float[] firstPlayerRot = null;
 
@@ -571,12 +630,20 @@ public final class ReplayPlayer {
                         }
                         case ReplayRecorder.TYPE_STOP -> clipStopMs = timeMs;
                         case ReplayRecorder.TYPE_PHASE_PLAY -> hasPhasePlay = true;
-                        case ReplayRecorder.TYPE_META -> actorProfile = parseProfileFromMeta(data);
+                        case ReplayRecorder.TYPE_META -> {
+                            actorProfile = parseProfileFromMeta(data);
+                            float metaFov = parseFovFromMeta(data);
+                            if (camFov <= 0f && metaFov > 0f) camFov = metaFov;
+                        }
                         case ReplayRecorder.TYPE_CAMERA -> {
                             if (camPos == null && data.length >= 32) {
                                 ByteBuffer bb = ByteBuffer.wrap(data);
                                 camPos = new double[]{bb.getDouble(), bb.getDouble(), bb.getDouble()};
                                 camRot = new float[]{bb.getFloat(), bb.getFloat()};
+                                if (data.length >= 36) {
+                                    float f = bb.getFloat();
+                                    if (Float.isFinite(f) && f >= 30f && f <= 110f) camFov = f;
+                                }
                             }
                         }
                         case ReplayRecorder.TYPE_PLAYER -> {
@@ -600,7 +667,7 @@ public final class ReplayPlayer {
             return new ReplayMetadata(
                     file, version, mcVer,
                     clipStartMs, clipStopMs, lastTimeMs, hasPhasePlay,
-                    actorProfile, camPos, camRot, firstPlayerPos, firstPlayerRot,
+                    actorProfile, camPos, camRot, camFov, firstPlayerPos, firstPlayerRot,
                     packets
             );
         }
@@ -617,6 +684,17 @@ public final class ReplayPlayer {
                 remaining -= skipped;
             }
         }
+    }
+
+    private static float parseFovFromMeta(byte[] utf8) {
+        try {
+            JsonObject obj = GSON.fromJson(new String(utf8, StandardCharsets.UTF_8), JsonObject.class);
+            if (obj != null && obj.has("camera_fov")) {
+                float f = obj.get("camera_fov").getAsFloat();
+                if (Float.isFinite(f) && f >= 30f && f <= 110f) return f;
+            }
+        } catch (Throwable ignored) {}
+        return -1f;
     }
 
     private static GameProfile parseProfileFromMeta(byte[] utf8) {
@@ -939,6 +1017,13 @@ public final class ReplayPlayer {
                     double cz = bb.getDouble();
                     float cp = bb.getFloat();
                     float cyaw = bb.getFloat();
+                    if (data.length >= 36) {
+                        float cfov = bb.getFloat();
+                        if (Float.isFinite(cfov) && cfov >= 30f && cfov <= 110f) {
+                            int targetFov = Math.round(cfov);
+                            MinecraftBridge.execute(() -> MinecraftBridge.setFov(targetFov));
+                        }
+                    }
                     // Если активен наш CameraController, обновляем точку камеры
                     OperatorWebSocketClient ws = AiOperatorClient.getWsClient();
                     if (ws != null) {
@@ -979,7 +1064,10 @@ public final class ReplayPlayer {
         // 1. Включаем Spectator (режим наблюдателя — полёт сквозь блоки, невидимость)
         sendSpectatorMode(ch, pIds);
 
-        // 1б. Переключаем на 1-е лицо (чтобы F5 не отодвигал камеру на 4 блока назад в стену!)
+        // 1б. Переключаем на 1-е лицо и фиксируем записанный FOV камеры (сохраняя оригинальный FOV игрока!)
+        final int targetReplayFov = s.meta.initialCameraFov > 0f
+                ? Math.round(s.meta.initialCameraFov)
+                : AiOperatorClient.cameraFov();
         MinecraftBridge.execute(() -> {
             try {
                 Minecraft mc = Minecraft.getInstance();
@@ -987,6 +1075,8 @@ public final class ReplayPlayer {
                     s.prevCameraType = mc.options.getCameraType();
                     mc.options.setCameraType(CameraType.FIRST_PERSON);
                 }
+                s.prevFov = MinecraftBridge.getFov();
+                MinecraftBridge.setFov(targetReplayFov);
             } catch (Throwable ignored) {}
         });
 
@@ -1054,9 +1144,13 @@ public final class ReplayPlayer {
         if (s.obsRecordingStartedByRender) {
             s.obsRecordingStartedByRender = false;
             ObsLocalBridge.getInstance().stopRecording();
-            restoreHud(s.prevHudHidden);
-            ToastNotifier.showCustom(MinecraftBridge.BRAND_TOAST_TITLE, "§a✓ Рендер клипа завершён!");
-            MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§a🎬 Авто-рендер завершён! Запись OBS остановлена.");
+            AiOperatorClient.LOGGER.info("[ReplayPlayer] 🎬 Рендер завершён! Остановлена запись OBS, возвращаемся на сервер...");
+            // Ждём 450 мс (пока OBS допишет последний чистый кадр без HUD), возвращаем HUD/FOV и переходим обратно на сервер!
+            TRANSITION_EXEC.schedule(() -> {
+                restoreHud(s.prevHudHidden);
+                ToastNotifier.showCustom(MinecraftBridge.BRAND_TOAST_TITLE, "§a✓ Рендер готов! Возврат на сервер...");
+                stopPlayback(true, true);
+            }, 450, TimeUnit.MILLISECONDS);
         } else {
             ToastNotifier.showCameraMode("Повтор завершён");
             MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX

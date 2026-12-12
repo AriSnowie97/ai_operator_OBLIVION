@@ -155,6 +155,7 @@ public final class ReplayRecorder {
             meta.addProperty("uuid", profile.id().toString());
             meta.addProperty("name", profile.name());
             meta.addProperty("mc_version", MinecraftBridge.getGameVersion());
+            meta.addProperty("camera_fov", AiOperatorClient.cameraFov());
 
             Collection<Property> textures = profile.properties().get("textures");
             if (textures != null && !textures.isEmpty()) {
@@ -370,9 +371,10 @@ public final class ReplayRecorder {
     }
 
     private static byte[] cameraPose(double[] p, float[] r) {
-        return ByteBuffer.allocate(32)
+        float fov = (float) AiOperatorClient.cameraFov();
+        return ByteBuffer.allocate(36)
                 .putDouble(p[0]).putDouble(p[1]).putDouble(p[2])
-                .putFloat(r[0]).putFloat(r[1])
+                .putFloat(r[0]).putFloat(r[1]).putFloat(fov)
                 .array();
     }
 
