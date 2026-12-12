@@ -260,6 +260,17 @@ public class InGameCommandHandler {
                             rp.stopPlayback(true, true);
                         }
                     }
+                    case "names", "tags", "nicks" -> {
+                        String opt = parts.length > 2 ? parts[2].toLowerCase() : "toggle";
+                        boolean hidden = switch (opt) {
+                            case "on", "show" -> rp.setHideNametags(false);
+                            case "off", "hide" -> rp.setHideNametags(true);
+                            default -> rp.toggleHideNametags();
+                        };
+                        MinecraftBridge.printChatMessage(prefix + (hidden
+                                ? "§a🎬 Ники над персонажами в повторе скрыты (кино-режим)."
+                                : "§eНики над персонажами в повторе показаны."));
+                    }
                     case "menu", "title" -> {
                         if (!rp.isActive()) {
                             MinecraftBridge.printChatMessage(prefix + "§7Повтор уже остановлен.");

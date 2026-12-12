@@ -55,6 +55,9 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.scores.PlayerTeam;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.scores.Team;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
@@ -101,6 +104,7 @@ public final class ReplayPlayer {
     private static final Gson GSON = new Gson();
     private static final UUID VIEWER_UUID = UUID.nameUUIDFromBytes("OblivionReplayViewer".getBytes(StandardCharsets.UTF_8));
     private static final int DOUBLE_ENTITY_ID = 0x3FFF0001;
+    private static final String HIDE_NAMES_TEAM = "__aiop_hide";
 
     // ─── Кэш ID пакетов (динамически из протокола 26.1.2, ноль магических чисел!) ──
     private static final class ProtocolIds {
@@ -275,6 +279,7 @@ public final class ReplayPlayer {
     private volatile Path lastPlayedFile;
     private volatile ServerData returnServerData;
     private volatile boolean registered = false;
+    private volatile boolean hideNametags = true; // в повторах по умолчанию убираем ники над головами (чистое кино!)
 
     private ReplayPlayer() {}
 
@@ -405,6 +410,57 @@ public final class ReplayPlayer {
         double clamped = Math.max(0.1, Math.min(4.0, newSpeed));
         s.speed = clamped;
         ToastNotifier.showCameraMode(String.format("Скорость повтора: %.2gx", clamped));
+    }
+
+    public boolean isHideNametags() {
+        return hideNametags;
+    }
+
+    public boolean setHideNametags(boolean hide) {
+        this.hideNametags = hide;
+        PlaybackSession s = activeSession;
+        if (s != null && s.running.get()) {
+            applyNametagVisibility(s);
+        }
+        return this.hideNametags;
+    }
+
+    public boolean toggleHideNametags() {
+        return setHideNametags(!this.hideNametags);
+    }
+
+    private void applyNametagVisibility(PlaybackSession s) {
+        final boolean hide = this.hideNametags;
+        final String actorName = (s != null && s.meta != null && s.meta.actorProfile != null)
+                ? s.meta.actorProfile.name()
+                : null;
+        MinecraftBridge.execute(() -> {
+            try {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc == null || mc.level == null) return;
+                Scoreboard sb = mc.level.getScoreboard();
+                PlayerTeam team = sb.getPlayerTeam(HIDE_NAMES_TEAM);
+                if (!hide) {
+                    if (team != null) {
+                        sb.removePlayerTeam(team);
+                    }
+                    return;
+                }
+                if (team == null) {
+                    team = sb.addPlayerTeam(HIDE_NAMES_TEAM);
+                }
+                team.setNameTagVisibility(Team.Visibility.NEVER);
+                if (actorName != null && !actorName.isBlank()) {
+                    sb.addPlayerToTeam(actorName, team);
+                }
+                for (var p : mc.level.players()) {
+                    String name = p.getScoreboardName();
+                    if (name != null && !name.isBlank()) {
+                        sb.addPlayerToTeam(name, team);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        });
     }
 
     public void restart() {
@@ -1079,6 +1135,16 @@ public final class ReplayPlayer {
                 MinecraftBridge.setFov(targetReplayFov);
             } catch (Throwable ignored) {}
         });
+
+        // 1в. Скрываем ники над всеми игроками в кадре (чтобы не было голых ников без префиксов) + поддерживаем для новых игроков
+        applyNametagVisibility(s);
+        if (s.keepAliveExec != null && !s.keepAliveExec.isShutdown()) {
+            s.keepAliveExec.scheduleAtFixedRate(() -> {
+                if (s.running.get() && hideNametags) {
+                    applyNametagVisibility(s);
+                }
+            }, 500, 1000, TimeUnit.MILLISECONDS);
+        }
 
         // 2. Спавним двойника игрока с его скином
         if (playerPos != null) {
