@@ -23,6 +23,7 @@ import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
@@ -278,6 +279,8 @@ public final class ReplayPlayer {
     private volatile PlaybackSession activeSession;
     private volatile Path lastPlayedFile;
     private volatile ServerData returnServerData;
+    private volatile Integer savedPlayerFov = null; // запоминаем реальный FOV игрока ОДИН раз до входа в повтор!
+    private volatile CameraType savedPlayerCameraType = null;
     private volatile boolean registered = false;
     private volatile boolean hideNametags = true; // в повторах по умолчанию убираем ники над головами (чистое кино!)
 
@@ -312,7 +315,7 @@ public final class ReplayPlayer {
                 if (mc == null || mc.level != null || activeSession != null) return;
                 AiOperatorClient.LOGGER.info("[ReplayPlayer] Возвращаемся на сервер {}...", back.ip);
                 ConnectScreen.startConnecting(
-                        new TitleScreen(),
+                        new JoinMultiplayerScreen(new TitleScreen()),
                         mc,
                         ServerAddress.parseString(back.ip),
                         back,
@@ -322,7 +325,7 @@ public final class ReplayPlayer {
             } catch (Throwable t) {
                 AiOperatorClient.LOGGER.warn("[ReplayPlayer] Не удалось переподключиться к {}: {}", back.ip, t.toString());
             }
-        }), 650, TimeUnit.MILLISECONDS);
+        }), 1100, TimeUnit.MILLISECONDS);
     }
 
     // ─── Публичное API управления ──────────────────────────────────────────────
@@ -472,7 +475,7 @@ public final class ReplayPlayer {
 
     /** Запускает воспроизведение .aiorec (autoRenderObs=true для .cam render с автозаписью в OBS). */
     public void startPlayback(Path file, boolean autoRenderObs) {
-        stopPlayback(false);
+        stopPlayback(false, false);
 
         if (file == null || !Files.exists(file)) {
             MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§cФайл повтора не найден!");
@@ -499,14 +502,21 @@ public final class ReplayPlayer {
                 MinecraftBridge.execute(() -> {
                     try {
                         Minecraft mc = Minecraft.getInstance();
-                        // Запоминаем реальный сервер (OBLIVION), чтобы после выхода или рендера вернуться прямо обратно!
+                        // Запоминаем реальный сервер (OBLIVION) и реальный FOV / F5 игрока ОДИН раз до входа в повтор!
                         ServerData currentSrv = mc.getCurrentServer();
                         if (currentSrv != null && currentSrv.ip != null && !currentSrv.ip.startsWith("127.0.0.1:")) {
                             this.returnServerData = currentSrv;
                         }
+                        if (this.savedPlayerFov == null && mc.options != null) {
+                            this.savedPlayerFov = mc.options.fov().get();
+                        }
+                        if (this.savedPlayerCameraType == null && mc.options != null) {
+                            this.savedPlayerCameraType = mc.options.getCameraType();
+                        }
                         boolean hadLevel = mc.level != null;
                         if (hadLevel) {
-                            mc.disconnect(new TitleScreen(), false);
+                            // keepResourcePacks = true -> СОХРАНЯЕМ серверный ресурс-пак OBLIVION (никаких розово-чёрных текстур и битых префиксов!)
+                            mc.disconnect(new TitleScreen(), true);
                         }
                         Runnable doConnect = () -> MinecraftBridge.execute(() -> {
                             try {
@@ -556,28 +566,26 @@ public final class ReplayPlayer {
         s.running.set(false);
         s.configAckLatch.countDown();
 
+        final boolean wasRenderObs = s.obsRecordingStartedByRender;
+        final boolean restoreHudFlag = s.prevHudHidden;
         if (s.obsRecordingStartedByRender) {
             s.obsRecordingStartedByRender = false;
             ObsLocalBridge.getInstance().stopRecording();
-            restoreHud(s.prevHudHidden);
         }
-        if (s.prevCameraType != null) {
-            CameraType restoreCam = s.prevCameraType;
-            s.prevCameraType = null;
-            MinecraftBridge.execute(() -> {
-                try {
-                    Minecraft mc = Minecraft.getInstance();
-                    if (mc != null && mc.options != null) {
-                        mc.options.setCameraType(restoreCam);
-                    }
-                } catch (Throwable ignored) {}
-            });
+
+        // Берём реальный сохранённый FOV и F5 игрока (при выходе из повтора очищаем; при restart сохраняем!)
+        final CameraType restoreCam = disconnectClient
+                ? (this.savedPlayerCameraType != null ? this.savedPlayerCameraType : s.prevCameraType)
+                : null;
+        final Integer restoreFov = disconnectClient
+                ? (this.savedPlayerFov != null ? this.savedPlayerFov : s.prevFov)
+                : null;
+        if (disconnectClient) {
+            this.savedPlayerCameraType = null;
+            this.savedPlayerFov = null;
         }
-        if (s.prevFov != null) {
-            int restoreFov = s.prevFov;
-            s.prevFov = null;
-            MinecraftBridge.execute(() -> MinecraftBridge.setFov(restoreFov));
-        }
+        s.prevCameraType = null;
+        s.prevFov = null;
 
         if (s.keepAliveExec != null) {
             s.keepAliveExec.shutdownNow();
@@ -599,8 +607,22 @@ public final class ReplayPlayer {
                 try {
                     Minecraft mc = Minecraft.getInstance();
                     if (mc == null) return;
+                    // Восстанавливаем FOV, F5 и HUD СИНХРОННО ДО mc.disconnect(), иначе mc.dropAllTasks() отменит отложенную задачу!
+                    if (mc.options != null) {
+                        if (wasRenderObs) {
+                            mc.options.hideGui = restoreHudFlag;
+                        }
+                        if (restoreCam != null) {
+                            mc.options.setCameraType(restoreCam);
+                        }
+                        if (restoreFov != null) {
+                            mc.options.fov().set(Math.max(30, Math.min(110, restoreFov)));
+                            AiOperatorClient.LOGGER.info("[ReplayPlayer] Восстановлен FOV игрока → {}°", restoreFov);
+                        }
+                    }
                     if (mc.level != null) {
-                        mc.disconnect(new TitleScreen(), false);
+                        // При возврате на OBLIVION держим ресурс-пак загруженным (reconnectPrevious = true), чтобы не перезагружать лишний раз!
+                        mc.disconnect(new TitleScreen(), reconnectPrevious);
                     } else {
                         mc.setScreen(new TitleScreen());
                     }
@@ -610,6 +632,25 @@ public final class ReplayPlayer {
                 } catch (Throwable t) {
                     AiOperatorClient.LOGGER.warn("[ReplayPlayer] Ошибка при выходе из повтора: {}", t.toString());
                 }
+            });
+        } else if (reconnectPrevious && (wasRenderObs || this.savedPlayerFov != null || this.savedPlayerCameraType != null)) {
+            // Ручной выход (ESC -> Отключиться): тоже гарантированно возвращаем настройки игрока
+            final Integer fallbackFov = this.savedPlayerFov;
+            final CameraType fallbackCam = this.savedPlayerCameraType;
+            this.savedPlayerFov = null;
+            this.savedPlayerCameraType = null;
+            MinecraftBridge.execute(() -> {
+                try {
+                    Minecraft mc = Minecraft.getInstance();
+                    if (mc != null && mc.options != null) {
+                        if (wasRenderObs) mc.options.hideGui = restoreHudFlag;
+                        if (fallbackCam != null) mc.options.setCameraType(fallbackCam);
+                        if (fallbackFov != null) {
+                            mc.options.fov().set(Math.max(30, Math.min(110, fallbackFov)));
+                            AiOperatorClient.LOGGER.info("[ReplayPlayer] Восстановлен FOV игрока → {}°", fallbackFov);
+                        }
+                    }
+                } catch (Throwable ignored) {}
             });
         }
         AiOperatorClient.LOGGER.info("[ReplayPlayer] Воспроизведение повтора остановлено.");
@@ -1077,7 +1118,14 @@ public final class ReplayPlayer {
                         float cfov = bb.getFloat();
                         if (Float.isFinite(cfov) && cfov >= 30f && cfov <= 110f) {
                             int targetFov = Math.round(cfov);
-                            MinecraftBridge.execute(() -> MinecraftBridge.setFov(targetFov));
+                            MinecraftBridge.execute(() -> {
+                                try {
+                                    Minecraft mc = Minecraft.getInstance();
+                                    if (mc != null && mc.options != null) {
+                                        mc.options.fov().set(targetFov);
+                                    }
+                                } catch (Throwable ignored) {}
+                            });
                         }
                     }
                     // Если активен наш CameraController, обновляем точку камеры
@@ -1121,18 +1169,24 @@ public final class ReplayPlayer {
         sendSpectatorMode(ch, pIds);
 
         // 1б. Переключаем на 1-е лицо и фиксируем записанный FOV камеры (сохраняя оригинальный FOV игрока!)
-        final int targetReplayFov = s.meta.initialCameraFov > 0f
-                ? Math.round(s.meta.initialCameraFov)
-                : AiOperatorClient.cameraFov();
+        final int targetReplayFov = Math.max(30, Math.min(110,
+                s.meta.initialCameraFov > 0f ? Math.round(s.meta.initialCameraFov) : AiOperatorClient.cameraFov()));
         MinecraftBridge.execute(() -> {
             try {
                 Minecraft mc = Minecraft.getInstance();
                 if (mc != null && mc.options != null) {
-                    s.prevCameraType = mc.options.getCameraType();
+                    if (this.savedPlayerCameraType == null) {
+                        this.savedPlayerCameraType = mc.options.getCameraType();
+                    }
+                    s.prevCameraType = this.savedPlayerCameraType;
                     mc.options.setCameraType(CameraType.FIRST_PERSON);
+
+                    if (this.savedPlayerFov == null) {
+                        this.savedPlayerFov = mc.options.fov().get();
+                    }
+                    s.prevFov = this.savedPlayerFov;
+                    mc.options.fov().set(targetReplayFov);
                 }
-                s.prevFov = MinecraftBridge.getFov();
-                MinecraftBridge.setFov(targetReplayFov);
             } catch (Throwable ignored) {}
         });
 
