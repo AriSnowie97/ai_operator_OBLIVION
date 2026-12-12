@@ -59,8 +59,9 @@ public class AiOperatorClient implements ClientModInitializer {
             }
         }, 100, 50, TimeUnit.MILLISECONDS);
 
-        // 5. Регистрируем мини-окошко превью-радара камеры в углу экрана
+        // 5. Регистрируем мини-окошко превью-радара и 3D-модель поставленной камеры в мире
         CameraPreviewHud.getInstance().register(wsClient, config.isShowPreviewHud());
+        CameraWorldRenderer.getInstance().register(wsClient);
 
         // 6. Регистрируем внутриигровые команды чата (.cam / /cam)
         InGameCommandHandler.register(wsClient);

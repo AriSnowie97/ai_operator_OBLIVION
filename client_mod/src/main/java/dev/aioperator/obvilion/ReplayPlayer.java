@@ -18,8 +18,11 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.core.RegistryAccess;
@@ -250,6 +253,7 @@ public final class ReplayPlayer {
         final CountDownLatch configAckLatch = new CountDownLatch(1);
         volatile boolean obsRecordingStartedByRender = false;
         volatile boolean prevHudHidden = false;
+        volatile CameraType prevCameraType = null;
 
         PlaybackSession(ReplayMetadata meta, boolean autoRenderObs) {
             this.meta = meta;
@@ -259,6 +263,7 @@ public final class ReplayPlayer {
 
     private volatile PlaybackSession activeSession;
     private volatile Path lastPlayedFile;
+    private volatile ServerData returnServerData;
 
     private ReplayPlayer() {}
 
@@ -388,8 +393,13 @@ public final class ReplayPlayer {
                 MinecraftBridge.execute(() -> {
                     try {
                         Minecraft mc = Minecraft.getInstance();
+                        // Запоминаем реальный сервер (OBLIVION), чтобы .cam play stop вернул прямо обратно на него!
+                        ServerData currentSrv = mc.getCurrentServer();
+                        if (currentSrv != null && currentSrv.ip != null && !currentSrv.ip.startsWith("127.0.0.1:")) {
+                            this.returnServerData = currentSrv;
+                        }
                         if (mc.level != null) {
-                            mc.disconnectWithProgressScreen();
+                            mc.disconnect(new TitleScreen(), false);
                         }
                         ServerAddress addr = new ServerAddress("127.0.0.1", session.port);
                         ServerData data = new ServerData(
@@ -397,10 +407,10 @@ public final class ReplayPlayer {
                                 "127.0.0.1:" + session.port,
                                 ServerData.Type.OTHER
                         );
-                        ConnectScreen.startConnecting(mc.screen, mc, addr, data, false, null);
+                        ConnectScreen.startConnecting(new TitleScreen(), mc, addr, data, false, null);
                     } catch (Throwable t) {
                         AiOperatorClient.LOGGER.error("[ReplayPlayer] Ошибка подключения к локальному реплею: {}", t.toString());
-                        stopPlayback(false);
+                        stopPlayback(false, false);
                     }
                 });
             } catch (Throwable t) {
@@ -413,6 +423,10 @@ public final class ReplayPlayer {
     }
 
     public void stopPlayback(boolean disconnectClient) {
+        stopPlayback(disconnectClient, true);
+    }
+
+    public void stopPlayback(boolean disconnectClient, boolean reconnectPrevious) {
         PlaybackSession s = activeSession;
         activeSession = null;
         if (s == null) return;
@@ -424,6 +438,18 @@ public final class ReplayPlayer {
             s.obsRecordingStartedByRender = false;
             ObsLocalBridge.getInstance().stopRecording();
             restoreHud(s.prevHudHidden);
+        }
+        if (s.prevCameraType != null) {
+            CameraType restoreCam = s.prevCameraType;
+            s.prevCameraType = null;
+            MinecraftBridge.execute(() -> {
+                try {
+                    Minecraft mc = Minecraft.getInstance();
+                    if (mc != null && mc.options != null) {
+                        mc.options.setCameraType(restoreCam);
+                    }
+                } catch (Throwable ignored) {}
+            });
         }
 
         if (s.keepAliveExec != null) {
@@ -442,13 +468,33 @@ public final class ReplayPlayer {
         if (s.bossGroup != null) s.bossGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS);
 
         if (disconnectClient) {
+            ServerData back = reconnectPrevious ? this.returnServerData : null;
+            if (reconnectPrevious) {
+                this.returnServerData = null;
+            }
             MinecraftBridge.execute(() -> {
                 try {
                     Minecraft mc = Minecraft.getInstance();
-                    if (mc != null && mc.level != null) {
-                        mc.disconnectWithProgressScreen();
+                    if (mc == null) return;
+                    if (mc.level != null) {
+                        mc.disconnect(new TitleScreen(), false);
+                    } else {
+                        mc.setScreen(new TitleScreen());
                     }
-                } catch (Throwable ignored) {}
+                    if (back != null && back.ip != null && !back.ip.isBlank()) {
+                        AiOperatorClient.LOGGER.info("[ReplayPlayer] Возвращаемся на сервер {}...", back.ip);
+                        ConnectScreen.startConnecting(
+                                new TitleScreen(),
+                                mc,
+                                ServerAddress.parseString(back.ip),
+                                back,
+                                false,
+                                null
+                        );
+                    }
+                } catch (Throwable t) {
+                    AiOperatorClient.LOGGER.warn("[ReplayPlayer] Ошибка при выходе из повтора: {}", t.toString());
+                }
             });
         }
         AiOperatorClient.LOGGER.info("[ReplayPlayer] Воспроизведение повтора остановлено.");
@@ -582,11 +628,13 @@ public final class ReplayPlayer {
             PropertyMap props = PropertyMap.EMPTY;
             if (obj.has("skin_value")) {
                 String val = obj.get("skin_value").getAsString();
-                String sig = obj.has("skin_signature") ? obj.get("skin_signature").getAsString() : null;
-                Property prop = (sig != null && !sig.isEmpty())
-                        ? new Property("textures", val, sig)
-                        : new Property("textures", val);
-                props = new PropertyMap(ImmutableMultimap.of("textures", prop));
+                if (isValidSkinTexture(val)) {
+                    String sig = obj.has("skin_signature") ? obj.get("skin_signature").getAsString() : null;
+                    Property prop = (sig != null && !sig.isEmpty())
+                            ? new Property("textures", val, sig)
+                            : new Property("textures", val);
+                    props = new PropertyMap(ImmutableMultimap.of("textures", prop));
+                }
             }
             return new GameProfile(uuid, name, props);
         } catch (Throwable t) {
@@ -928,6 +976,17 @@ public final class ReplayPlayer {
         // 1. Включаем Spectator (режим наблюдателя — полёт сквозь блоки, невидимость)
         sendSpectatorMode(ch, pIds);
 
+        // 1б. Переключаем на 1-е лицо (чтобы F5 не отодвигал камеру на 4 блока назад в стену!)
+        MinecraftBridge.execute(() -> {
+            try {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc != null && mc.options != null) {
+                    s.prevCameraType = mc.options.getCameraType();
+                    mc.options.setCameraType(CameraType.FIRST_PERSON);
+                }
+            } catch (Throwable ignored) {}
+        });
+
         // 2. Спавним двойника игрока с его скином
         if (playerPos != null) {
             float pitch = playerRot != null ? playerRot[0] : 0f;
@@ -949,9 +1008,18 @@ public final class ReplayPlayer {
             camRot = new float[]{12f, yaw};
         }
         if (camPos != null) {
-            float cp = camRot != null ? camRot[0] : 0f;
-            float cy = camRot != null ? camRot[1] : 0f;
-            sendViewerTeleport(ch, pIds, camPos[0], camPos[1], camPos[2], cp, cy);
+            final double cx = camPos[0], cy = camPos[1], cz = camPos[2];
+            final float cp = camRot != null ? camRot[0] : 0f;
+            final float cyaw = camRot != null ? camRot[1] : 0f;
+            sendViewerTeleport(ch, pIds, cx, cy, cz, cp, cyaw);
+            // Повторное подтверждение позиции через 250 мс (чтобы загрузка чанков не сбила кадр)
+            if (s.keepAliveExec != null && !s.keepAliveExec.isShutdown()) {
+                s.keepAliveExec.schedule(() -> {
+                    if (s.running.get() && ch.isActive()) {
+                        sendViewerTeleport(ch, pIds, cx, cy, cz, cp, cyaw);
+                    }
+                }, 250, TimeUnit.MILLISECONDS);
+            }
         }
 
         // 4. Авто-рендер в OBS (если запущено через .cam render)
@@ -1066,37 +1134,64 @@ public final class ReplayPlayer {
     }
 
     private static void sendViewerTeleport(Channel ch, ProtocolIds pIds, double x, double y, double z, float pitch, float yaw) {
+        // В .aiorec координата Y камеры — это уровень ГЛАЗ, а ClientboundPlayerPositionPacket задаёт уровень НОГ (+1.62 = глаза)
+        double feetY = y - 1.62;
         ByteBuf out = ch.alloc().buffer();
         VarInt.write(out, pIds.playPlayerPos);
-        PositionMoveRotation pmr = new PositionMoveRotation(new Vec3(x, y, z), Vec3.ZERO, yaw, pitch);
+        PositionMoveRotation pmr = new PositionMoveRotation(new Vec3(x, feetY, z), Vec3.ZERO, yaw, pitch);
         ClientboundPlayerPositionPacket pkt = ClientboundPlayerPositionPacket.of(1, pmr, Collections.emptySet());
         ClientboundPlayerPositionPacket.STREAM_CODEC.encode(new FriendlyByteBuf(out), pkt);
         ch.writeAndFlush(out);
+    }
+
+    /** Отсеивает битые пустые прокси-скины (например, http://localhost:25555/yggdrasil/textures?href=). */
+    private static boolean isValidSkinTexture(String base64) {
+        if (base64 == null || base64.isBlank()) return false;
+        try {
+            String decoded = new String(java.util.Base64.getDecoder().decode(base64), StandardCharsets.UTF_8);
+            if (decoded.contains("?href=\"") || decoded.contains("\"url\":\"\"")) {
+                return false;
+            }
+            return decoded.contains("\"url\":\"http");
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void spawnActorDouble(Channel ch, ProtocolIds pIds, GameProfile profile,
                                          double x, double y, double z, float pitch, float yaw, float headYaw) {
         RegistryAccess registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
 
-        // 1. PlayerInfoUpdate (ADD_PLAYER + UPDATE_GAME_MODE + UPDATE_LISTED + UPDATE_HAT) — чтобы клиент загрузил скин!
-        ByteBuf infoBuf = ch.alloc().buffer();
-        VarInt.write(infoBuf, pIds.playPlayerInfo);
-        RegistryFriendlyByteBuf rInfo = new RegistryFriendlyByteBuf(infoBuf, registries);
-        EnumSet<ClientboundPlayerInfoUpdatePacket.Action> actions = EnumSet.of(
-                ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER,
-                ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE,
-                ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LISTED,
-                ClientboundPlayerInfoUpdatePacket.Action.UPDATE_HAT
-        );
-        rInfo.writeEnumSet(actions, ClientboundPlayerInfoUpdatePacket.Action.class);
-        rInfo.writeVarInt(1);
-        rInfo.writeUUID(profile.id());
-        rInfo.writeUtf(profile.name(), 16);
-        ByteBufCodecs.GAME_PROFILE_PROPERTIES.encode(rInfo, profile.properties());
-        rInfo.writeVarInt(GameType.SURVIVAL.getId());
-        rInfo.writeBoolean(true);
-        rInfo.writeBoolean(true);
-        ch.writeAndFlush(infoBuf);
+        // 1. PlayerInfoUpdate: если сервер уже прислал настоящий скин (SkinsRestorer), не перезатираем его пустым профилем!
+        boolean alreadyHasServerInfo = false;
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            ClientPacketListener conn = mc != null ? mc.getConnection() : null;
+            if (conn != null && conn.getPlayerInfo(profile.id()) != null) {
+                alreadyHasServerInfo = true;
+            }
+        } catch (Throwable ignored) {}
+
+        if (!alreadyHasServerInfo || !profile.properties().isEmpty()) {
+            ByteBuf infoBuf = ch.alloc().buffer();
+            VarInt.write(infoBuf, pIds.playPlayerInfo);
+            RegistryFriendlyByteBuf rInfo = new RegistryFriendlyByteBuf(infoBuf, registries);
+            EnumSet<ClientboundPlayerInfoUpdatePacket.Action> actions = EnumSet.of(
+                    ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER,
+                    ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE,
+                    ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LISTED,
+                    ClientboundPlayerInfoUpdatePacket.Action.UPDATE_HAT
+            );
+            rInfo.writeEnumSet(actions, ClientboundPlayerInfoUpdatePacket.Action.class);
+            rInfo.writeVarInt(1);
+            rInfo.writeUUID(profile.id());
+            rInfo.writeUtf(profile.name(), 16);
+            ByteBufCodecs.GAME_PROFILE_PROPERTIES.encode(rInfo, profile.properties());
+            rInfo.writeVarInt(GameType.SURVIVAL.getId());
+            rInfo.writeBoolean(true);
+            rInfo.writeBoolean(true);
+            ch.writeAndFlush(infoBuf);
+        }
 
         // 2. AddEntity (EntityType.PLAYER)
         ByteBuf addBuf = ch.alloc().buffer();

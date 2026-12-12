@@ -134,10 +134,27 @@ public class InGameCommandHandler {
             case "set", "pin", "mark" -> {
                 cameraController.pinCameraAtPlayer();
                 double[] pos = cameraController.getPreviewPosition();
-                ToastNotifier.showCameraMode("Точка камеры установлена");
-                MinecraftBridge.printChatMessage(prefix + "§a📍 Камера отмечена здесь ("
+                ToastNotifier.showCameraMode("Камера установлена");
+                MinecraftBridge.printChatMessage(prefix + "§a🎥 3D-камера поставлена здесь ("
                         + Math.round(pos[0]) + ", " + Math.round(pos[1]) + ", " + Math.round(pos[2])
-                        + ")! §7Отойдите и проверьте ракурс через .cam peek.");
+                        + ")! §7Отойдите — увидите модель в мире. Ракурс: §f.cam peek §7| Убрать: §f.cam clear");
+            }
+            case "clear", "remove", "unset", "unpin" -> {
+                cameraController.clearPinnedCamera();
+                ToastNotifier.showCameraMode("Камера убрана");
+                MinecraftBridge.printChatMessage(prefix + "§7🎥 Поставленная камера и её 3D-модель убраны.");
+            }
+            case "model", "3d" -> {
+                CameraWorldRenderer r3d = CameraWorldRenderer.getInstance();
+                String opt = parts.length > 1 ? parts[1].toLowerCase() : "toggle";
+                boolean now = switch (opt) {
+                    case "on", "show" -> { r3d.setEnabled(true); yield true; }
+                    case "off", "hide" -> { r3d.setEnabled(false); yield false; }
+                    default -> r3d.toggle();
+                };
+                MinecraftBridge.printChatMessage(prefix + (now
+                        ? "§a🎥 3D-модель поставленной камеры включена."
+                        : "§73D-модель камеры скрыта."));
             }
             case "rec", "record", "recording" -> {
                 String mode = parts.length > 1 ? parts[1].toLowerCase() : "toggle";
@@ -213,12 +230,19 @@ public class InGameCommandHandler {
                             MinecraftBridge.printChatMessage(prefix + "§a↺ Перезапуск повтора с начала...");
                         }
                     }
-                    case "stop", "exit", "quit", "close" -> {
+                    case "stop", "exit", "quit", "close", "back" -> {
                         if (!rp.isActive()) {
                             MinecraftBridge.printChatMessage(prefix + "§7Повтор уже остановлен.");
                         } else {
-                            rp.stopPlayback(true);
-                            MinecraftBridge.printChatMessage(prefix + "§7⏹ Выход из режима повтора.");
+                            MinecraftBridge.printChatMessage(prefix + "§7⏹ Выход из повтора → возвращаю на сервер...");
+                            rp.stopPlayback(true, true);
+                        }
+                    }
+                    case "menu", "title" -> {
+                        if (!rp.isActive()) {
+                            MinecraftBridge.printChatMessage(prefix + "§7Повтор уже остановлен.");
+                        } else {
+                            rp.stopPlayback(true, false);
                         }
                     }
                     default -> {
@@ -442,7 +466,7 @@ public class InGameCommandHandler {
                 MinecraftBridge.printChatMessage("§d.aioper <запрос> §7- сказать ИИ-агенту (напр. §f.aioper облети меня и начни запись§7)");
                 MinecraftBridge.printChatMessage("§d.cam hud [on|off|left|right|bottom] §7- мини-окошко превью и радара");
                 MinecraftBridge.printChatMessage("§d.cam peek [сек] §7- заглянуть в кадр камеры (4с) и вернуться к игре");
-                MinecraftBridge.printChatMessage("§d.cam set §7- поставить маркер камеры здесь (играя от 1-го лица)");
+                MinecraftBridge.printChatMessage("§d.cam set / clear / model §7- поставить / убрать 3D-камеру в мире");
                 MinecraftBridge.printChatMessage("§d.cam rec [start|stop] §7- запись повтора (.aiorec) + OBS + уведомление");
                 MinecraftBridge.printChatMessage("§b.cam replays §7- список сохранённых повторов (.aiorec)");
                 MinecraftBridge.printChatMessage("§b.cam play [last|№|pause|speed|restart|stop] §7- просмотр повтора (ты + камера)");

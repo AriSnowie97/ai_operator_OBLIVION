@@ -395,6 +395,7 @@ public class CameraController {
     public void handleEmergencyStop(JsonObject packet) {
         isMoving = false;
         isOrbiting = false;
+        hasPinnedCamera = false;
         exitCameraMode();
         ToastNotifier.showEmergencyStop();
         MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX + "§c🛑 СТОП-КРАН активирован! Свободная камера отключена, вы вернулись к персонажу.");
@@ -460,6 +461,13 @@ public class CameraController {
         currentPitch = pinnedPitch = pitch;
         currentYaw = pinnedYaw = yaw;
         hasPinnedCamera = true;
+    }
+
+    /** Убирает поставленную камеру (3D-модель камеры в мире сразу исчезает). */
+    public void clearPinnedCamera() {
+        hasPinnedCamera = false;
+        exitCameraMode();
+        AiOperatorClient.LOGGER.info("[Camera] Поставленная камера убрана.");
     }
 
     /** Временно переключает взгляд на координаты камеры на durationSec секунд, затем возвращает к игре. */
