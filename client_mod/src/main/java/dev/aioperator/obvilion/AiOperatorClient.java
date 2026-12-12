@@ -64,6 +64,7 @@ public class AiOperatorClient implements ClientModInitializer {
 
         // 6. Регистрируем внутриигровые команды чата (.cam / /cam)
         InGameCommandHandler.register(wsClient);
+        ReplayRecorder.register(); // повтор пишется с самого захода на сервер
 
         LOGGER.info("[ИИ Оператор OBLIVION] Инициализация завершена. Core: {}", config.getCoreUrl());
     }
