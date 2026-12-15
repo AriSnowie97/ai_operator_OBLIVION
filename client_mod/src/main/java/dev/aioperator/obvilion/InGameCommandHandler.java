@@ -350,10 +350,41 @@ public class InGameCommandHandler {
                     rp.startPlayback(file, true);
                 }
             }
-            case "key", "kf", "keyframe" -> {
-                String kSub = parts.length > 1 ? parts[1].toLowerCase() : "add";
+            case "key", "kf", "keyframe", "path" -> {
+                String kSub = "path".equals(sub) ? "play" : (parts.length > 1 ? parts[1].toLowerCase() : "add");
                 CinemaTimeline tl = CinemaTimeline.getInstance();
                 switch (kSub) {
+                    case "play", "run", "start", "go" -> {
+                        var kfs = tl.getKeyframes();
+                        if (kfs.size() < 2) {
+                            MinecraftBridge.printChatMessage(prefix + "§eНужно минимум 2 точки! Встаньте в 1-ю → §f.cam key add§e, затем во 2-ю → §f.cam key add§e, и снова §f.cam key play");
+                        } else if (ReplayPlayer.getInstance().isActive()) {
+                            tl.setCameraMode(CinemaTimeline.CameraMode.PATH);
+                            MinecraftBridge.printChatMessage(prefix + "§a🎬 Включён пролёт по " + kfs.size() + " точкам в повторе!");
+                        } else {
+                            float durSec = 4.5f;
+                            int durIdx = "path".equals(sub) ? 1 : 2;
+                            if (parts.length > durIdx) {
+                                try { durSec = Float.parseFloat(parts[durIdx].replace(',', '.')); } catch (Exception ignored) {}
+                            }
+                            durSec = Math.max(1.0f, Math.min(60.0f, durSec));
+                            JsonObject pkt = new JsonObject();
+                            JsonArray arr = new JsonArray();
+                            for (var k : kfs) {
+                                JsonObject p = new JsonObject();
+                                p.addProperty("x", k.x);
+                                p.addProperty("y", k.y);
+                                p.addProperty("z", k.z);
+                                arr.add(p);
+                            }
+                            pkt.add("points", arr);
+                            pkt.addProperty("duration", durSec);
+                            pkt.addProperty("look_at", "player");
+                            cameraController.handleFlyPath(pkt);
+                            MinecraftBridge.printChatMessage(prefix + String.format(
+                                    "§a🎬 Запущен плавный пролёт через %d точек за %.1f сек!", kfs.size(), durSec));
+                        }
+                    }
                     case "add", "set", "+" -> {
                         Double explicitT = null;
                         if (parts.length > 2) {
@@ -366,8 +397,9 @@ public class InGameCommandHandler {
                             int count = tl.getKeyframes().size();
                             if (count >= 2) tl.setCameraMode(CinemaTimeline.CameraMode.PATH);
                             MinecraftBridge.printChatMessage(prefix + String.format(
-                                    "§a📍 Точка пути #%d добавлена (t=%.1fс, FOV=%d°) §7Всего: %d",
-                                    count, kf.timeSec, kf.fov, count));
+                                    "§a📍 Точка пути #%d добавлена (t=%.1fс, FOV=%d°) §7Всего: %d %s",
+                                    count, kf.timeSec, kf.fov, count,
+                                    count >= 2 ? "— запустить: §f.cam key play" : "— добавьте 2-ю: §f.cam key add"));
                         }
                     }
                     case "list", "ls" -> {
@@ -399,7 +431,7 @@ public class InGameCommandHandler {
                         tl.setCameraMode(CinemaTimeline.CameraMode.RECORDED);
                         MinecraftBridge.printChatMessage(prefix + "§7Все точки пути (keyframes) очищены.");
                     }
-                    default -> MinecraftBridge.printChatMessage(prefix + "§7Использование: §f.cam key add [сек] | list | del <№> | clear");
+                    default -> MinecraftBridge.printChatMessage(prefix + "§7Использование: §f.cam key add [сек] | play [сек] | list | del <№> | clear");
                 }
             }
             case "shader", "shaders" -> {
@@ -666,7 +698,7 @@ public class InGameCommandHandler {
                 MinecraftBridge.printChatMessage("§b.cam replays §7- список сохранённых повторов (.aiorec)");
                 MinecraftBridge.printChatMessage("§b.cam play [last|orbit <ник>|path|pause|speed|stop] §7- просмотр повтора");
                 MinecraftBridge.printChatMessage("§b.cam render [last] [orbit <ник> [R]|path] §7- рендер в OBS без HUD");
-                MinecraftBridge.printChatMessage("§d.cam key [add|list|del|clear] §7- точки пути (keyframes) для пролёта");
+                MinecraftBridge.printChatMessage("§d.cam key [add|play [сек]|list|del|clear] §7- точки пути (keyframes) и пролёт");
                 MinecraftBridge.printChatMessage("§d.cam shader [list|имя|off] / text / letterbox §7- шейдеры, титры и 21:9");
                 MinecraftBridge.printChatMessage("§d.cam status / toast §7- статус плагина/OBS/повторов / тест ачивки");
                 MinecraftBridge.printChatMessage("§a.cam off / on §7- пауза / возобновить ИИ-оператора");

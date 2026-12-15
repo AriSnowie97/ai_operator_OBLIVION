@@ -1321,6 +1321,23 @@ public final class ReplayPlayer {
             }
         }
 
+        // Защита от пустоты: если точки пути (.cam key) были поставлены в другом месте (>200 блоков от этого повтора),
+        // не улетаем в пустые чанки — предупреждаем в чат и используем камеру записи!
+        CinemaTimeline tlCheck = CinemaTimeline.getInstance();
+        if (tlCheck.getCameraMode() == CinemaTimeline.CameraMode.PATH && !tlCheck.getKeyframes().isEmpty()) {
+            double[] refPos = s.meta.initialCameraPos != null ? s.meta.initialCameraPos : playerPos;
+            if (refPos != null) {
+                CinemaTimeline.Keyframe firstKf = tlCheck.getKeyframes().get(0);
+                double distSq = Math.pow(firstKf.x - refPos[0], 2) + Math.pow(firstKf.z - refPos[2], 2);
+                if (distSq > 200.0 * 200.0) {
+                    int distM = (int) Math.round(Math.sqrt(distSq));
+                    tlCheck.setCameraMode(CinemaTimeline.CameraMode.RECORDED);
+                    MinecraftBridge.printChatMessage(MinecraftBridge.CHAT_PREFIX
+                            + "§e⚠ Точки .cam key далеко (" + distM + "м от этого повтора) — сначала запишите сцену тут (.cam rec start → stop), либо ставьте точки внутри повтора!");
+                }
+            }
+        }
+
         // 3б. Запускаем 50 Гц кино-драйвер камеры (Вариант 1: Облёт любого игрока | Вариант 2: Catmull-Rom Keyframes)
         if (s.keepAliveExec != null && !s.keepAliveExec.isShutdown()) {
             final int baseFov = targetReplayFov;
