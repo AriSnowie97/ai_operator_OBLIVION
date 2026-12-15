@@ -27,6 +27,8 @@ class CameraController:
         self.status.active_preset = "safe_spawn"
         self.player_position = (0.0, 100.0, 0.0)
         self.player_yaw = 0.0
+        self.player_pitch = 0.0
+        self.nearby_players: List[Dict[str, Any]] = []
         self.last_framing = None  # (angle, distance, height) последнего frame_player
         
         self.client_socket: Optional[WebSocket] = None
@@ -144,6 +146,7 @@ class CameraController:
         roll: Optional[float] = None,
         duration: float = 1.0,
         smoothing: str = "cinematic",
+        look_at_player: bool = False,
         caller_role: UserRole = UserRole.STREAMER,
         caller_id: str = "system"
     ) -> Dict[str, Any]:
@@ -183,7 +186,8 @@ class CameraController:
             "type": "MOVE",
             "x": target_pos.x, "y": target_pos.y, "z": target_pos.z,
             "pitch": target_pos.pitch, "yaw": target_pos.yaw, "roll": target_pos.roll,
-            "duration": duration, "smoothing": smoothing
+            "duration": duration, "smoothing": smoothing,
+            "look_at_player": bool(look_at_player),
         })
 
         if duration > 0.1:
@@ -196,6 +200,59 @@ class CameraController:
 
         return {"success": True, "message": f"Camera moving to ({target_pos.x:.1f}, {target_pos.y:.1f}, {target_pos.z:.1f})"}
 
+    async def fly_path(
+        self,
+        points: List[Dict[str, Any]],
+        duration: float = 4.0,
+        look_at: str = "player",
+        look_target: Optional[str] = None,
+        loop: bool = False,
+        caller_role: UserRole = UserRole.AI_AGENT,
+        caller_id: str = "system",
+    ) -> Dict[str, Any]:
+        if not points or len(points) < 2:
+            return {"success": False, "message": "Для анимации полёта нужно минимум 2 точки"}
+        duration = max(0.5, min(60.0, float(duration)))
+        clean_points: List[Dict[str, Any]] = []
+        for idx, pt in enumerate(points[:16]):
+            ok, msg, vp = await policy_engine.validate_action(
+                caller_role, caller_id, "move_camera",
+                {"x": pt["x"], "y": pt["y"], "z": pt["z"], "duration_sec": duration},
+                self.status.position if idx == 0 else None,
+            )
+            if not ok:
+                return {"success": False, "message": msg}
+            entry: Dict[str, Any] = {"x": vp["x"], "y": vp["y"], "z": vp["z"]}
+            if pt.get("pitch") is not None:
+                entry["pitch"] = max(-90.0, min(90.0, float(pt["pitch"])))
+            if pt.get("yaw") is not None:
+                entry["yaw"] = float(pt["yaw"])
+            if pt.get("fov") is not None:
+                entry["fov"] = max(30.0, min(110.0, float(pt["fov"])))
+            clean_points.append(entry)
+
+        if self.orbit_task and not self.orbit_task.done():
+            self.orbit_task.cancel()
+        if self.interpolation_task and not self.interpolation_task.done():
+            self.interpolation_task.cancel()
+
+        self.status.mode = CameraMode.FREECAM
+        self.status.active_preset = None
+        await self.send_to_client({
+            "type": "FLY_PATH",
+            "points": clean_points,
+            "duration": duration,
+            "look_at": str(look_at or "player")[:24],
+            "look_target": str(look_target or "")[:32],
+            "loop": bool(loop),
+        })
+        last = clean_points[-1]
+        self.status.position.x = last["x"]
+        self.status.position.y = last["y"]
+        self.status.position.z = last["z"]
+        await self.broadcast_telemetry()
+        return {"success": True, "message": f"Запущена анимация пролёта через {len(clean_points)} точек за {duration:.1f}с"}
+
     async def start_orbit(
         self,
         center_x: float,
@@ -204,6 +261,8 @@ class CameraController:
         radius: float = 15.0,
         speed_deg_sec: float = 20.0,
         height_offset: float = 5.0,
+        follow_player: bool = False,
+        target_player: Optional[str] = None,
         caller_role: UserRole = UserRole.STREAMER,
         caller_id: str = "system"
     ) -> Dict[str, Any]:
@@ -229,7 +288,9 @@ class CameraController:
             "center": [center_x, center_y, center_z],
             "radius": radius,
             "speed": speed_deg_sec,
-            "height": height_offset
+            "height": height_offset,
+            "follow_player": bool(follow_player),
+            "target_player": str(target_player or "")[:32],
         })
 
         async def _orbit_loop():
@@ -329,7 +390,9 @@ class CameraController:
         name: str,
         description: str = "",
         caller_role: UserRole = UserRole.STREAMER,
-        caller_id: str = "system"
+        caller_id: str = "system",
+        at_player: bool = False,
+        allow_overwrite_temp: bool = False,
     ) -> Dict[str, Any]:
         params = {"name": name, "description": description}
         ok, msg, _ = await policy_engine.validate_action(
@@ -342,28 +405,47 @@ class CameraController:
             return {"success": False, "message": "Invalid preset name (use 1-32 chars: letters, digits, _ or -)"}
         description = str(description)[:256]
         exists = name in config.presets
-        if exists and (caller_role == UserRole.AI_AGENT or
-                       (name in PROTECTED_PRESETS and caller_role != UserRole.ADMIN)):
+        if exists and name in PROTECTED_PRESETS and caller_role != UserRole.ADMIN:
+            return {"success": False, "message": f"Preset '{name}' is protected and cannot be overwritten"}
+        if exists and caller_role == UserRole.AI_AGENT and not allow_overwrite_temp:
             return {"success": False, "message": f"Preset '{name}' already exists and cannot be overwritten by this role"}
         if not exists and len(config.presets) >= MAX_PRESETS:
             return {"success": False, "message": f"Preset limit reached ({MAX_PRESETS})"}
 
-        pos = self.status.position
-        new_preset = {
-            "name": name,
-            "description": description,
-            "x": round(pos.x, 2),
-            "y": round(pos.y, 2),
-            "z": round(pos.z, 2),
-            "pitch": round(pos.pitch, 2),
-            "yaw": round(pos.yaw, 2),
-            "roll": round(pos.roll, 2),
-            "fov": round(pos.fov, 1)
-        }
+        if at_player:
+            px, py, pz = self.player_position
+            new_preset = {
+                "name": name,
+                "description": description,
+                "x": round(px, 2),
+                "y": round(py + 1.62, 2),
+                "z": round(pz, 2),
+                "pitch": round(self.player_pitch, 2),
+                "yaw": round(self.player_yaw, 2),
+                "roll": 0.0,
+                "fov": round(self.status.position.fov, 1),
+            }
+        else:
+            pos = self.status.position
+            new_preset = {
+                "name": name,
+                "description": description,
+                "x": round(pos.x, 2),
+                "y": round(pos.y, 2),
+                "z": round(pos.z, 2),
+                "pitch": round(pos.pitch, 2),
+                "yaw": round(pos.yaw, 2),
+                "roll": round(pos.roll, 2),
+                "fov": round(pos.fov, 1),
+            }
         presets = dict(config.presets)
         presets[name] = new_preset
         config.save_presets(presets)
-        return {"success": True, "message": f"Preset '{name}' saved successfully"}
+        return {
+            "success": True,
+            "message": f"Точка '{name}' сохранена ({new_preset['x']}, {new_preset['y']}, {new_preset['z']})",
+            "preset": new_preset,
+        }
 
     async def start_recording(self, caller_role: UserRole = UserRole.STREAMER, caller_id: str = "system") -> Dict[str, Any]:
         ok, msg, _ = await policy_engine.validate_action(caller_role, caller_id, "start_recording", {})

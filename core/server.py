@@ -463,6 +463,21 @@ async def websocket_minecraft_client(websocket: WebSocket):
                             _tv("player_z", 0.0, -COORD, COORD),
                         )
                     camera_controller.player_yaw = _tv("player_yaw", camera_controller.player_yaw, -36000, 36000)
+                    camera_controller.player_pitch = _tv("player_pitch", camera_controller.player_pitch, -90, 90)
+                    if isinstance(pkt.get("nearby_players"), list):
+                        clean_np = []
+                        for item in pkt["nearby_players"][:12]:
+                            if isinstance(item, dict) and item.get("name"):
+                                try:
+                                    clean_np.append({
+                                        "name": str(item["name"])[:24],
+                                        "x": float(item["x"]),
+                                        "y": float(item["y"]),
+                                        "z": float(item["z"]),
+                                    })
+                                except (TypeError, ValueError, KeyError):
+                                    pass
+                        camera_controller.nearby_players = clean_np
                     camera_controller.status.fps = _tv("fps", 60.0, 0, 10000)
                     camera_controller.status.ping_ms = _tv("ping", 5.0, 0, 100000)
                     if "obs_connected" in pkt:

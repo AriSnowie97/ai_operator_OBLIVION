@@ -1,7 +1,9 @@
 package dev.aioperator.obvilion;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import net.minecraft.client.Minecraft;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -175,7 +177,9 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
 
             switch (type) {
                 case "MOVE"              -> cameraController.handleMove(packet);
+                case "FLY_PATH"          -> cameraController.handleFlyPath(packet);
                 case "ORBIT"             -> cameraController.handleOrbit(packet);
+                case "REPLAY_ACTION"     -> handleReplayAction(packet);
                 case "RETURN_TO_PLAYER"  -> cameraController.handleReturnToPlayer();
                 case "SET_FOV"           -> cameraController.handleSetFov(packet);
                 case "SET_SHADER"        -> cameraController.handleSetShader(packet);
@@ -285,10 +289,13 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
             telemetry.addProperty("z", pos[2]);
             telemetry.addProperty("pitch", rot[0]);
             telemetry.addProperty("yaw", rot[1]);
+            float[] playerRot = MinecraftBridge.getPlayerRot();
             telemetry.addProperty("player_x", playerPos[0]);
             telemetry.addProperty("player_y", playerPos[1]);
             telemetry.addProperty("player_z", playerPos[2]);
-            telemetry.addProperty("player_yaw", MinecraftBridge.getPlayerRot()[1]);
+            telemetry.addProperty("player_pitch", playerRot[0]);
+            telemetry.addProperty("player_yaw", playerRot[1]);
+            telemetry.add("nearby_players", collectNearbyPlayers(playerPos));
             telemetry.addProperty("roll", 0.0f);
             telemetry.addProperty("fov", cameraController.getCameraFov());
             telemetry.addProperty("fps", MinecraftBridge.getFps());
@@ -303,6 +310,68 @@ public class OperatorWebSocketClient implements WebSocket.Listener {
         } catch (Exception e) {
             AiOperatorClient.LOGGER.debug("[ИИ Оператор OBLIVION] Ошибка телеметрии: {}", e.getMessage());
         }
+    }
+
+    private static void handleReplayAction(JsonObject packet) {
+        String action = packet.has("action") ? packet.get("action").getAsString().toLowerCase() : "play";
+        String target = packet.has("target") ? packet.get("target").getAsString() : "me";
+        String fileQuery = packet.has("file") ? packet.get("file").getAsString() : "last";
+        ReplayPlayer rp = ReplayPlayer.getInstance();
+        switch (action) {
+            case "stop" -> rp.stopPlayback(true, true);
+            case "orbit" -> {
+                CinemaTimeline.getInstance().configureOrbit(target, 5.5, 25.0, 1.8);
+                if (!rp.isActive()) {
+                    var f = rp.resolveReplayFile(fileQuery);
+                    if (f != null) rp.startPlayback(f, false);
+                }
+            }
+            case "path" -> {
+                CinemaTimeline.getInstance().setCameraMode(CinemaTimeline.CameraMode.PATH);
+                if (!rp.isActive()) {
+                    var f = rp.resolveReplayFile(fileQuery);
+                    if (f != null) rp.startPlayback(f, false);
+                }
+            }
+            case "render" -> {
+                var f = rp.resolveReplayFile(fileQuery);
+                if (f != null) rp.startPlayback(f, true);
+            }
+            default -> {
+                var f = rp.resolveReplayFile(fileQuery);
+                if (f != null) rp.startPlayback(f, false);
+            }
+        }
+    }
+
+    private static JsonArray collectNearbyPlayers(double[] selfPos) {
+        JsonArray arr = new JsonArray();
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.level == null || mc.player == null) return arr;
+            String selfName = mc.player.getScoreboardName();
+            int count = 0;
+            for (var p : mc.level.players()) {
+                if (count >= 12) break;
+                String name = p.getScoreboardName();
+                if (name == null || name.isBlank() || name.equals(selfName) || "OblivionCam".equalsIgnoreCase(name)) {
+                    continue;
+                }
+                double dx = p.getX() - selfPos[0];
+                double dy = p.getY() - selfPos[1];
+                double dz = p.getZ() - selfPos[2];
+                if (dx * dx + dy * dy + dz * dz <= 80.0 * 80.0) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("name", name);
+                    o.addProperty("x", Math.round(p.getX() * 10.0) / 10.0);
+                    o.addProperty("y", Math.round(p.getY() * 10.0) / 10.0);
+                    o.addProperty("z", Math.round(p.getZ() * 10.0) / 10.0);
+                    arr.add(o);
+                    count++;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return arr;
     }
 
     // ─── Helpers ───────────────────────────────────────────────────────────────

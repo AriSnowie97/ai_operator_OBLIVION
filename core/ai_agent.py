@@ -18,24 +18,17 @@ from core.policy_engine import policy_engine
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT_DIR / ".env"
 
-# Приоритетный порядок для режима "auto" (самые быстрые и стабильные модели — в начале!)
+# Приоритетный порядок для режима "auto" (сначала умные и быстрые Flash-модели, затем lite/fallback!)
 PRIORITY_MODELS = [
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
-    "gemini-3.1-flash-lite",
-    "gemini-flash-lite-latest",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
     "gemini-flash-latest",
     "gemini-3-flash-preview",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
+    "gemini-2.5-pro",
     "gemini-3.1-pro-preview",
     "gemini-pro-latest",
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
-    "gemini-omni-1.2-flash",
-    "gemini-omni-1.1-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
 ]
@@ -58,24 +51,69 @@ EXCLUDED_SUBSTRINGS = (
 )
 
 SYSTEM_INSTRUCTION = """Ты — «ИИ Оператор OBLIVION», профессиональный кинематографический оператор-режиссёр камеры для Minecraft-сервера OBLIVION.
-Ты управляешь виртуальной камерой и записью в OBS Studio для контент-мейкеров.
+Ты управляешь виртуальной камерой, плавными кино-анимациями, шейдерами Iris, повторами и записью в OBS Studio.
 
-Правила работы:
-1. Если пользователь просит выполнить действие с камерой, ракурсом, зумом (FOV), орбитой, записью OBS, пресетом или стоп-краном — ОБЯЗАТЕЛЬНО вызывай соответствующие инструменты (function calls), а не просто описывай их текстом!
-2. Можно вызывать несколько инструментов подряд за один запрос (например: сначала orbit_player, потом set_fov, потом start_recording).
-3. Если просят «облети вокруг меня» / «орбита вокруг меня» — используй `orbit_player` (он сам возьмёт актуальные координаты игрока).
-4. Если просят «поставь камеру спереди / сзади / сбоку / сверху» — используй `camera_preset_angle`.
-5. Если просят «сделай запись» / «начни съёмку» — вызывай `start_recording`; «хватит» / «останови запись» — `stop_recording`.
-6. Если просят «верни меня в игру» / «пауза» / «отключи камеру» — вызывай `pause_operator`.
-7. Если просят поставить камеру на расстоянии от игрока, «отдали», «приблизь», «слишком близко к блоку» — используй `frame_player`, а не `move_camera`: координаты он посчитает сам. Для «отдали/приблизь» сохрани angle из последнего кадра и измени distance.
-8. «Поставь камеру / точку здесь», «где стоит игрок», «на моём месте» — вызывай `pin_camera_here`. Сохранение пресета камеру не двигает: используй его только когда просят сохранить или запомнить пресет.
-9. Отвечай кратко, живо и понятно на русском языке (1–2 предложения), чтобы ответ красиво помещался в чат Minecraft.
+КРИТИЧЕСКИ ВАЖНЫЕ ПРАВИЛА:
+1. ВСЕГДА вызывай инструменты (function calls), а не просто отвечай текстом!
+2. АНИМАЦИЯ ПРОЛЁТА ИЗ ТОЧКИ А В ТОЧКУ Б (НИКОГДА не вызывай два `move_camera` подряд — второй мгновенно отменит первый!):
+   - Для ЛЮБОЙ анимации пролёта («пролети с 1 точки ко мне», «от меня к другому игроку», «пролети над нами», «сверху вниз ко мне», «от point1 к point2») ВСЕГДА используй ОДИН вызов `fly_path`!
+   - В `fly_path(points=[...], duration=..., look_at=...)` можно передавать имена точек-пресетов (`"point1"`, `"point2"`), ключевые слова (`"camera"`, `"player"`, `"above_player"`, `"front_of_player"`, `"other_player"`), НИК любого игрока из списка «Игроки рядом», или координаты `"x,y,z"`.
+   - По умолчанию ставь `look_at="player"` (или ник другого игрока), чтобы камера ВСЁ ВРЕМЯ красиво держала персонажа в кадре и не смотрела в стену/пол!
+3. ПОСТАНОВКА И СОХРАНЕНИЕ ТОЧЕК:
+   - Если просят «поставь тут первую точку» / «сохрани тут точку 1» / «запомни точку 2» — вызывай `save_point_here(name="point1")` (или `"point2"`). Это одновременно ставит 3D-камеру там, где стоит игрок, и сохраняет её для `fly_path`!
+   - Если просто «поставь камеру здесь» (без имени точки) — `pin_camera_here`.
+4. ОБЛЁТ (ОРБИТА):
+   - «облети вокруг меня» -> `orbit_player(target="me", radius=6, speed=22, height=2.5)`.
+   - «облети вокруг <имя_игрока>» -> `orbit_player(target="<имя_игрока>")` (камера сама будет следовать за игроком, даже если он двигается!).
+5. СТАТИЧНЫЕ РАКУРСЫ:
+   - «поставь спереди / сзади / сбоку / сверху» -> `camera_preset_angle`.
+   - «отдали / приблизь / на расстоянии N блоков» -> `frame_player`.
+6. ЗАПИСЬ, ШЕЙДЕРЫ, ПОВТОРЫ:
+   - «начни запись» -> `start_recording`; «стоп запись» -> `stop_recording`.
+   - «включи шейдеры / Solas / Sildur / выключи шейдеры» -> `set_shader`.
+   - «открой повтор / отрендери повтор» -> `replay_command`.
+   - «верни меня в игру / пауза / отключи камеру» -> `pause_operator`.
+7. Отвечай кратко, живо и понятно на русском языке (1–2 предложения) для чата Minecraft.
 """
 
 TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     {
+        "name": "fly_path",
+        "description": "ГЛАВНЫЙ инструмент для кино-анимаций! Плавно ведёт камеру через 2+ точки (пролёт от точки 1 к игроку, над головами, от меня к другому игроку и т.д.), автоматически держа цель в кадре.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "points": {
+                    "type": "ARRAY",
+                    "description": "Список из 2..8 точек маршрута. Каждая точка — строка: имя сохранённого пресета ('point1', 'point2'), 'camera' (текущая поставленная камера), 'player' (позиция игрока +2 блока вверх), 'front_of_player' (перед игроком на 4 блока), 'above_player' (над игроком +6 блоков), 'other_player' (ближайший другой игрок), ник игрока из списка 'Игроки рядом', или координаты 'x,y,z'.",
+                    "items": {"type": "STRING"},
+                },
+                "duration": {"type": "NUMBER", "description": "Общая длительность пролёта в секундах (обычно 3..10, по умолчанию 4.5)"},
+                "look_at": {
+                    "type": "STRING",
+                    "description": "Куда плавно смотрит объектив во время всего полёта: 'player' (на текущего игрока — по умолчанию!), ник другого игрока (напр. 'BEJLUKAYA'), или 'fixed' (по направлению движения).",
+                },
+                "loop": {"type": "BOOLEAN", "description": "Повторять анимацию по кругу (по умолчанию false)"},
+                "start_recording": {"type": "BOOLEAN", "description": "Включить запись перед стартом пролёта (по умолчанию false)"},
+            },
+            "required": ["points"],
+        },
+    },
+    {
+        "name": "save_point_here",
+        "description": "Поставить 3D-камеру прямо там, где сейчас стоит игрок, и сохранить эту точку под именем (напр. point1, point2) для дальнейших анимаций fly_path.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "name": {"type": "STRING", "description": "Короткое имя точки латиницей (напр. point1, point2, start, end)"},
+                "description": {"type": "STRING", "description": "Описание точки (опционально)"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
         "name": "move_camera",
-        "description": "Плавно переместить камеру в указанные 3D-координаты мира (X, Y, Z) с заданными углами и длительностью.",
+        "description": "Плавно переместить камеру в ОДНУ конкретную 3D-точку мира (для перелёта через 2+ точки используй fly_path!).",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -85,6 +123,7 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
                 "pitch": {"type": "NUMBER", "description": "Угол наклона вверх/вниз (-90..90), опционально"},
                 "yaw": {"type": "NUMBER", "description": "Угол поворота горизонтально (-180..180), опционально"},
                 "duration": {"type": "NUMBER", "description": "Длительность перелёта в секундах (по умолчанию 2.0)"},
+                "look_at_player": {"type": "BOOLEAN", "description": "Держать игрока в кадре во время движения (по умолчанию true)"},
                 "smoothing": {"type": "STRING", "description": "cinematic, linear, ease_in или ease_out"},
             },
             "required": ["x", "y", "z"],
@@ -108,13 +147,14 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     },
     {
         "name": "orbit_player",
-        "description": "Запустить плавный кинематографический облёт (орбиту) камеры вокруг текущей позиции игрока.",
+        "description": "Запустить плавный кинематографический облёт (орбиту) камеры вокруг игрока (себя или любого другого игрока рядом, камера динамически следует за целью!).",
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "radius": {"type": "NUMBER", "description": "Радиус орбиты в блоках (обычно 6..20, по умолчанию 10)"},
-                "speed": {"type": "NUMBER", "description": "Скорость вращения в градусах/сек (обычно 10..30, по умолчанию 15)"},
-                "height": {"type": "NUMBER", "description": "Высота камеры над игроком в блоках (обычно 2..8, по умолчанию 3.5)"},
+                "target": {"type": "STRING", "description": "Цель облёта: 'me' (текущий игрок, по умолчанию) или ник другого игрока рядом"},
+                "radius": {"type": "NUMBER", "description": "Радиус орбиты в блоках (обычно 4..15, по умолчанию 6)"},
+                "speed": {"type": "NUMBER", "description": "Скорость вращения в градусах/сек (обычно 15..35, по умолчанию 22)"},
+                "height": {"type": "NUMBER", "description": "Высота камеры над игроком в блоках (обычно 1.5..6, по умолчанию 2.5)"},
             },
         },
     },
@@ -224,6 +264,34 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
                 "subtitle": {"type": "STRING", "description": "Короткий текст уведомления (до 45 символов)"}
             },
             "required": ["subtitle"],
+        },
+    },
+    {
+        "name": "set_shader",
+        "description": "Переключить шейдерпак Iris (напр. 'Solas', 'Sildur' или 'none' чтобы выключить).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "shaderpack": {"type": "STRING", "description": "Имя шейдерпака или 'none'"},
+            },
+            "required": ["shaderpack"],
+        },
+    },
+    {
+        "name": "replay_command",
+        "description": "Открыть или отрендерить записанный повтор (.aiorec), либо запустить в нём облёт/пролёт по точкам.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "play (открыть повтор), render (рендер в OBS), orbit (облёт в повторе), path (пролёт по ключам), stop (выйти на сервер)",
+                    "enum": ["play", "render", "orbit", "path", "stop"],
+                },
+                "target": {"type": "STRING", "description": "Ник игрока для orbit ('me' или имя)"},
+                "file": {"type": "STRING", "description": "Имя файла повтора или 'last'"},
+            },
+            "required": ["action"],
         },
     },
     {
@@ -446,15 +514,23 @@ class AiDirectorAgent:
         st = camera_controller.get_status()
         pos = st.position
         px, py, pz = camera_controller.get_player_position()
-        presets = list(config.presets.keys())
+        preset_strs = [
+            f"{k}=({v.get('x', 0):.1f}, {v.get('y', 0):.1f}, {v.get('z', 0):.1f})"
+            for k, v in list(config.presets.items())[:15]
+        ]
+        nearby_strs = [
+            f"{p['name']}=({p['x']:.1f}, {p['y']:.1f}, {p['z']:.1f})"
+            for p in (camera_controller.nearby_players or [])[:8]
+        ]
         return (
             f"[Текущая телеметрия OBLIVION]\n"
-            f"- Игрок: {self._clean_name(player_name)} на координатах ({px:.1f}, {py:.1f}, {pz:.1f})\n"
-            f"- Камера: ({pos.x:.1f}, {pos.y:.1f}, {pos.z:.1f}), pitch={pos.pitch:.1f}, yaw={pos.yaw:.1f}, FOV={pos.fov:.0f}\n"
+            f"- Игрок: {self._clean_name(player_name)} на координатах ({px:.1f}, {py:.1f}, {pz:.1f}), yaw={camera_controller.player_yaw:.0f}°\n"
+            f"- Игроки рядом: {', '.join(nearby_strs) if nearby_strs else 'никого рядом'}\n"
+            f"- Поставленная камера: ({pos.x:.1f}, {pos.y:.1f}, {pos.z:.1f}), pitch={pos.pitch:.1f}, yaw={pos.yaw:.1f}, FOV={pos.fov:.0f}\n"
             f"- Режим: {st.mode.value}, Клиент подключён: {st.client_connected}, OBS подключён: {st.obs_connected}, Идёт запись: {st.is_recording}\n"
             f"- Последний кадр frame_player (angle, distance, height): {camera_controller.last_framing or 'нет'}\n"
             f"- Стоп-кран блокировка: {st.emergency_lock}\n"
-            f"- Сохранённые пресеты: {', '.join(presets) if presets else 'нет'}\n"
+            f"- Сохранённые точки/пресеты: {', '.join(preset_strs) if preset_strs else 'нет'}\n"
         )
 
     def _call_gemini_sync(
@@ -548,8 +624,110 @@ class AiDirectorAgent:
         except (ValueError, TypeError, OverflowError):
             return {"success": False, "message": f"Некорректные аргументы инструмента {name}"}
 
+    def _resolve_path_point(self, spec: Any) -> Optional[Dict[str, Any]]:
+        """Преобразует символическое имя точки ('point1', 'player', 'above_player', ник игрока, 'x,y,z') в 3D-точку."""
+        px, py, pz = camera_controller.get_player_position()
+        cam = camera_controller.status.position
+        if isinstance(spec, dict) and "x" in spec and "y" in spec and "z" in spec:
+            return {"x": float(spec["x"]), "y": float(spec["y"]), "z": float(spec["z"])}
+
+        s = str(spec or "").strip()
+        if not s:
+            return None
+        low = s.lower()
+
+        # 1. Сохранённые пресеты (точное или нечувствительное к регистру совпадение)
+        for pname, pdict in config.presets.items():
+            if pname.lower() == low:
+                return {
+                    "x": float(pdict["x"]),
+                    "y": float(pdict["y"]),
+                    "z": float(pdict["z"]),
+                    "pitch": pdict.get("pitch"),
+                    "yaw": pdict.get("yaw"),
+                    "fov": pdict.get("fov"),
+                }
+
+        # 2. Специальные ключевые слова
+        if low in ("camera", "cam", "current_camera", "камера"):
+            return {"x": float(cam.x), "y": float(cam.y), "z": float(cam.z)}
+        if low in ("player", "me", "here", "игрок", "я"):
+            # Чуть перед игроком на уровне глаз (+2.2 блока по высоте, 2.5 блока от игрока), чтобы не залететь внутрь головы!
+            rad = math.radians(camera_controller.player_yaw)
+            return {"x": px - math.sin(rad) * 2.5, "y": py + 2.2, "z": pz + math.cos(rad) * 2.5}
+        if low in ("front_of_player", "front", "спереди"):
+            rad = math.radians(camera_controller.player_yaw)
+            return {"x": px - math.sin(rad) * 4.5, "y": py + 2.0, "z": pz + math.cos(rad) * 4.5}
+        if low in ("above_player", "above", "top", "над_нами", "сверху"):
+            return {"x": px, "y": py + 6.5, "z": pz}
+        if low in ("other_player", "friend", "другой_игрок") and camera_controller.nearby_players:
+            np = camera_controller.nearby_players[0]
+            return {"x": float(np["x"]), "y": float(np["y"]) + 2.4, "z": float(np["z"])}
+
+        # 3. Поиск по нику игрока рядом
+        for np in (camera_controller.nearby_players or []):
+            if np["name"].lower() == low or low in np["name"].lower():
+                return {"x": float(np["x"]), "y": float(np["y"]) + 2.4, "z": float(np["z"])}
+
+        # 4. Координаты строкой "x,y,z" или "x y z"
+        nums = re.findall(r"-?\d+(?:\.\d+)?", s)
+        if len(nums) >= 3:
+            return {"x": float(nums[0]), "y": float(nums[1]), "z": float(nums[2])}
+        return None
+
     async def _execute_tool_inner(self, name: str, args: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         f = self._f
+        if name == "fly_path":
+            raw_points = args.get("points") or []
+            if not isinstance(raw_points, list):
+                raw_points = [raw_points]
+            resolved: List[Dict[str, Any]] = []
+            for item in raw_points:
+                pt = self._resolve_path_point(item)
+                if pt is not None:
+                    resolved.append(pt)
+            # Если передана 1 точка — стартуем от текущей камеры!
+            if len(resolved) == 1:
+                cam = camera_controller.status.position
+                resolved.insert(0, {"x": float(cam.x), "y": float(cam.y), "z": float(cam.z)})
+            if len(resolved) < 2:
+                return {"success": False, "message": "Не удалось распознать минимум 2 точки маршрута. Проверьте имена точек/игроков."}
+
+            if bool(args.get("start_recording", False)):
+                await camera_controller.start_recording(caller_role=UserRole.AI_AGENT, caller_id=caller_id)
+
+            look_raw = str(args.get("look_at") or "player").strip()
+            look_mode = "player"
+            look_target = ""
+            if look_raw.lower() in ("fixed", "none", "path"):
+                look_mode = "fixed"
+            elif look_raw.lower() not in ("player", "me", "self", ""):
+                look_mode = "target"
+                look_target = look_raw
+
+            return await camera_controller.fly_path(
+                points=resolved,
+                duration=f(args, "duration", 4.5),
+                look_at=look_mode,
+                look_target=look_target,
+                loop=bool(args.get("loop", False)),
+                caller_role=UserRole.AI_AGENT,
+                caller_id=caller_id,
+            )
+
+        if name == "save_point_here":
+            raw_name = str(args.get("name", "point1")).strip()
+            clean_name = re.sub(r"[^A-Za-z0-9_-]", "", raw_name)[:32] or "point1"
+            await camera_controller.send_to_client({"type": "PIN_CAMERA"})
+            return await camera_controller.save_preset(
+                name=clean_name,
+                description=self._sanitize_text(args.get("description", ""), 256),
+                caller_role=UserRole.AI_AGENT,
+                caller_id=caller_id,
+                at_player=True,
+                allow_overwrite_temp=True,
+            )
+
         if name == "move_camera":
             return await camera_controller.move_camera(
                 x=f(args, "x", 0.0),
@@ -559,6 +737,7 @@ class AiDirectorAgent:
                 yaw=f(args, "yaw", 0.0) if args.get("yaw") is not None else None,
                 duration=f(args, "duration", 2.0),
                 smoothing=str(args.get("smoothing", "cinematic"))[:32],
+                look_at_player=bool(args.get("look_at_player", True)),
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
@@ -586,14 +765,26 @@ class AiDirectorAgent:
             return result
 
         if name == "orbit_player":
+            target = str(args.get("target") or "me").strip()
             px, py, pz = camera_controller.get_player_position()
+            target_player = ""
+            if target.lower() not in ("", "me", "self", "я", "меня"):
+                for np in (camera_controller.nearby_players or []):
+                    if np["name"].lower() == target.lower() or target.lower() in np["name"].lower():
+                        px, py, pz = float(np["x"]), float(np["y"]), float(np["z"])
+                        target_player = np["name"]
+                        break
+                if not target_player:
+                    target_player = target
             return await camera_controller.start_orbit(
                 center_x=px,
                 center_y=py,
                 center_z=pz,
-                radius=f(args, "radius", 10.0),
-                speed_deg_sec=f(args, "speed", 15.0),
-                height_offset=f(args, "height", 3.5),
+                radius=f(args, "radius", 6.0),
+                speed_deg_sec=f(args, "speed", 22.0),
+                height_offset=f(args, "height", 2.5),
+                follow_player=True,
+                target_player=target_player,
                 caller_role=UserRole.AI_AGENT,
                 caller_id=caller_id,
             )
@@ -687,6 +878,29 @@ class AiDirectorAgent:
                 "subtitle": subtitle,
             })
             return {"success": True, "message": f"Toast отправлен: {subtitle}"}
+
+        if name == "set_shader":
+            pack = self._sanitize_text(args.get("shaderpack", "none"), 64) or "none"
+            return await camera_controller.set_shader(
+                shaderpack=pack,
+                caller_role=UserRole.AI_AGENT,
+                caller_id=caller_id,
+            )
+
+        if name == "replay_command":
+            act = str(args.get("action", "play")).lower()
+            target = self._sanitize_text(args.get("target", "me"), 32) or "me"
+            rfile = self._sanitize_text(args.get("file", "last"), 64) or "last"
+            denied = await self._policy_gate("replay_command", {"action": act}, caller_id)
+            if denied:
+                return denied
+            await camera_controller.send_to_client({
+                "type": "REPLAY_ACTION",
+                "action": act,
+                "target": target,
+                "file": rfile,
+            })
+            return {"success": True, "message": f"Команда повтора '{act}' отправлена"}
 
         if name == "emergency_stop":
             reason = self._sanitize_text(args.get("reason", "AI Director triggered emergency stop"), 200)

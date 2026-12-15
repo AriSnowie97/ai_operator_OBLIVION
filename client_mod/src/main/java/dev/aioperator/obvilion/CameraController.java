@@ -1,7 +1,13 @@
 package dev.aioperator.obvilion;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * CameraController — обрабатывает все команды движения камеры.
@@ -72,6 +78,7 @@ public class CameraController {
 
     // MOVE интерполяция
     private boolean isMoving = false;
+    private boolean moveLookAtPlayer = false;
     private boolean announcePlacement = false;  // MOVE пришёл от ИИ: по прилёте сообщить игроку
     private double startX, startY, startZ;
     private double targetX, targetY, targetZ;
@@ -81,8 +88,19 @@ public class CameraController {
     private float moveElapsedTicks;
     private String smoothing = "cinematic";
 
+    // FLY_PATH (многоточечный плавный кино-пролёт от ИИ-режиссёра)
+    private boolean isPathFlying = false;
+    private final List<double[]> pathPoints = new ArrayList<>(); // [x, y, z]
+    private float pathDurationTicks = 80f;
+    private float pathElapsedTicks = 0f;
+    private String pathLookAt = "player"; // "player" | "target" | "fixed"
+    private String pathLookTarget = "";
+    private boolean pathLoop = false;
+
     // ORBIT состояние
     private boolean isOrbiting = false;
+    private boolean orbitFollowPlayer = false;
+    private String orbitTargetPlayer = "";
     private double orbitCenterX, orbitCenterY, orbitCenterZ;
     private double orbitRadius;
     private double orbitSpeed;    // градусы в секунду
@@ -136,27 +154,105 @@ public class CameraController {
         float duration = Double.isNaN(nd) ? 2.0f : (float) nd;
         smoothing = packet.has("smoothing") && packet.get("smoothing").isJsonPrimitive()
                 ? RemoteInput.text(packet.get("smoothing").getAsString(), 32) : "cinematic";
+        moveLookAtPlayer = packet.has("look_at_player") && packet.get("look_at_player").isJsonPrimitive()
+                && packet.get("look_at_player").getAsBoolean();
 
-        if (startX == 0 && startY == 0 && startZ == 0) {
-            double[] playerPos = MinecraftBridge.getPlayerPos();
-            float[] playerRot = MinecraftBridge.getPlayerRot();
-            currentX = playerPos[0];
-            currentY = playerPos[1];
-            currentZ = playerPos[2];
-            currentPitch = playerRot[0];
-            currentYaw = playerRot[1];
+        if (!freecamActive && !isMoving && !isOrbiting && !isPathFlying) {
+            if (hasPinnedCamera) {
+                currentX = pinnedX;
+                currentY = pinnedY;
+                currentZ = pinnedZ;
+                currentPitch = pinnedPitch;
+                currentYaw = pinnedYaw;
+            } else {
+                double[] playerPos = MinecraftBridge.getPlayerPos();
+                float[] playerRot = MinecraftBridge.getPlayerRot();
+                currentX = playerPos[0];
+                currentY = playerPos[1] + 1.62;
+                currentZ = playerPos[2];
+                currentPitch = playerRot[0];
+                currentYaw = playerRot[1];
+            }
         }
 
         startX = currentX; startY = currentY; startZ = currentZ;
         startPitch = currentPitch; startYaw = currentYaw;
 
-        moveDurationTicks = duration * 20f;   // секунды → тики
+        moveDurationTicks = Math.max(1f, duration * 20f);   // секунды → тики
         moveElapsedTicks  = 0f;
         isMoving = true;
         isOrbiting = false;   // Прерываем орбиту если была
+        isPathFlying = false;
         announcePlacement = true;
 
-        AiOperatorClient.LOGGER.info("[Camera] MOVE → ({}, {}, {}) за {} сек", targetX, targetY, targetZ, duration);
+        AiOperatorClient.LOGGER.info("[Camera] MOVE → ({}, {}, {}) за {} сек (lookAtPlayer={})", targetX, targetY, targetZ, duration, moveLookAtPlayer);
+    }
+
+    /** Многоточечная плавная кино-анимация от ИИ-агента (Catmull-Rom сплайн + автослежение за игроком!). */
+    public void handleFlyPath(JsonObject packet) {
+        if (manualOverride) {
+            AiOperatorClient.LOGGER.info("[Camera] FLY_PATH отклонен: включен ручной режим игрока (.cam off)");
+            return;
+        }
+        if (!packet.has("points") || !packet.get("points").isJsonArray()) return;
+        JsonArray arr = packet.getAsJsonArray("points");
+        List<double[]> parsed = new ArrayList<>();
+        for (JsonElement el : arr) {
+            if (!el.isJsonObject()) continue;
+            JsonObject o = el.getAsJsonObject();
+            double px = RemoteInput.number(o, "x", -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD);
+            double py = RemoteInput.number(o, "y", -4096, 4096);
+            double pz = RemoteInput.number(o, "z", -RemoteInput.MAX_COORD, RemoteInput.MAX_COORD);
+            if (!Double.isNaN(px) && !Double.isNaN(py) && !Double.isNaN(pz)) {
+                parsed.add(new double[]{px, py, pz});
+            }
+        }
+        if (parsed.size() < 2) {
+            AiOperatorClient.LOGGER.warn("[Camera] FLY_PATH отклонён: нужно минимум 2 точки");
+            return;
+        }
+        double nd = RemoteInput.number(packet, "duration", 0.5, 60.0);
+        float durationSec = Double.isNaN(nd) ? 4.5f : (float) nd;
+
+        synchronized (pathPoints) {
+            pathPoints.clear();
+            pathPoints.addAll(parsed);
+        }
+        pathDurationTicks = Math.max(10f, durationSec * 20f);
+        pathElapsedTicks = 0f;
+        pathLookAt = packet.has("look_at") && packet.get("look_at").isJsonPrimitive()
+                ? RemoteInput.text(packet.get("look_at").getAsString(), 24).toLowerCase() : "player";
+        pathLookTarget = packet.has("look_target") && packet.get("look_target").isJsonPrimitive()
+                ? RemoteInput.text(packet.get("look_target").getAsString(), 32) : "";
+        pathLoop = packet.has("loop") && packet.get("loop").isJsonPrimitive() && packet.get("loop").getAsBoolean();
+
+        // Ставим начальную точку мгновенно на точку #1, чтобы полёт шёл строго ОТ первой точки!
+        double[] first = parsed.get(0);
+        currentX = first[0];
+        currentY = first[1];
+        currentZ = first[2];
+        aimCameraAtPathTarget(first, parsed.get(1));
+
+        // Также сохраняем точки в CinemaTimeline, чтобы этот же пролёт можно было отрендерить в повторе (.cam render last path)!
+        CinemaTimeline tl = CinemaTimeline.getInstance();
+        List<CinemaTimeline.Keyframe> kfs = new ArrayList<>();
+        int fovNow = getCameraFov();
+        for (int i = 0; i < parsed.size(); i++) {
+            double[] p = parsed.get(i);
+            double tSec = (durationSec * i) / (parsed.size() - 1);
+            float[] aim = computeLookAngles(p[0], p[1], p[2], resolveLookTargetPos(i + 1 < parsed.size() ? parsed.get(i + 1) : p));
+            kfs.add(new CinemaTimeline.Keyframe(tSec, p[0], p[1], p[2], aim[0], aim[1], fovNow));
+        }
+        tl.setKeyframes(kfs);
+        tl.setCameraMode(CinemaTimeline.CameraMode.PATH);
+
+        isMoving = false;
+        isOrbiting = false;
+        isPathFlying = true;
+        announcePlacement = true;
+        applyPosition();
+        AiOperatorClient.LOGGER.info("[Camera] 🎬 FLY_PATH: {} точек за {} сек (lookAt={}, target={}, loop={})",
+                parsed.size(), durationSec, pathLookAt, pathLookTarget, pathLoop);
     }
 
     public void handleOrbit(JsonObject packet) {
@@ -193,13 +289,18 @@ public class CameraController {
         orbitRadius = r;
         orbitSpeed  = sp;
         orbitHeight = h;
+        orbitFollowPlayer = packet.has("follow_player") && packet.get("follow_player").isJsonPrimitive()
+                && packet.get("follow_player").getAsBoolean();
+        orbitTargetPlayer = packet.has("target_player") && packet.get("target_player").isJsonPrimitive()
+                ? RemoteInput.text(packet.get("target_player").getAsString(), 32) : "";
 
         orbitAngle = Math.toDegrees(Math.atan2(currentZ - orbitCenterZ, currentX - orbitCenterX));
         isOrbiting = true;
         isMoving = false;
+        isPathFlying = false;
 
-        AiOperatorClient.LOGGER.info("[Camera] ORBIT вокруг ({}, {}, {}) R={} speed={}°/s",
-                orbitCenterX, orbitCenterY, orbitCenterZ, orbitRadius, orbitSpeed);
+        AiOperatorClient.LOGGER.info("[Camera] ORBIT вокруг ({}, {}, {}) R={} speed={}°/s follow={} target='{}'",
+                orbitCenterX, orbitCenterY, orbitCenterZ, orbitRadius, orbitSpeed, orbitFollowPlayer, orbitTargetPlayer);
     }
 
     public void handleReturnToPlayer() {
@@ -366,6 +467,7 @@ public class CameraController {
         peekEndMs = 0L;
         isMoving = false;
         isOrbiting = false;
+        isPathFlying = false;
         // Отменяем уже поставленные в очередь applyPosition(), иначе они снова включат Freecam
         cameraGeneration++;
         // tick() идёт в своём потоке, а Freecam переключать нужно в игровом
@@ -527,11 +629,124 @@ public class CameraController {
             return;
         }
 
-        if (isMoving) {
+        if (isPathFlying) {
+            tickPath();
+        } else if (isMoving) {
             tickMove();
         } else if (isOrbiting) {
             tickOrbit();
         }
+    }
+
+    private void tickPath() {
+        List<double[]> pts;
+        synchronized (pathPoints) {
+            if (pathPoints.size() < 2) {
+                isPathFlying = false;
+                return;
+            }
+            pts = new ArrayList<>(pathPoints);
+        }
+
+        pathElapsedTicks++;
+        float rawT = Math.min(pathElapsedTicks / pathDurationTicks, 1.0f);
+        float smoothT = easeInOutCubic(rawT);
+
+        int lastIdx = pts.size() - 1;
+        double scaled = smoothT * lastIdx;
+        int seg = Math.min(lastIdx - 1, (int) Math.floor(scaled));
+        double localT = scaled - seg;
+
+        double[] p0 = pts.get(Math.max(0, seg - 1));
+        double[] p1 = pts.get(seg);
+        double[] p2 = pts.get(Math.min(lastIdx, seg + 1));
+        double[] p3 = pts.get(Math.min(lastIdx, seg + 2));
+
+        currentX = catmullRom(p0[0], p1[0], p2[0], p3[0], localT);
+        currentY = catmullRom(p0[1], p1[1], p2[1], p3[1], localT);
+        currentZ = catmullRom(p0[2], p1[2], p2[2], p3[2], localT);
+
+        aimCameraAtPathTarget(new double[]{currentX, currentY, currentZ}, p2);
+        applyPosition();
+
+        if (rawT >= 1.0f) {
+            if (pathLoop) {
+                pathElapsedTicks = 0f;
+            } else {
+                isPathFlying = false;
+                AiOperatorClient.LOGGER.info("[Camera] 🎬 FLY_PATH завершён.");
+                if (announcePlacement) {
+                    announcePlacement = false;
+                    onAiCameraPlaced();
+                }
+            }
+        }
+    }
+
+    private void aimCameraAtPathTarget(double[] camPos, double[] nextWaypoint) {
+        double[] lookPos = resolveLookTargetPos(nextWaypoint);
+        float[] aim = computeLookAngles(camPos[0], camPos[1], camPos[2], lookPos);
+        currentPitch = aim[0];
+        currentYaw = aim[1];
+    }
+
+    private double[] resolveLookTargetPos(double[] fallbackPoint) {
+        if ("fixed".equals(pathLookAt)) {
+            return fallbackPoint;
+        }
+        if ("target".equals(pathLookAt) && !pathLookTarget.isBlank()) {
+            double[] other = findNearbyPlayerPos(pathLookTarget);
+            if (other != null) {
+                return new double[]{other[0], other[1] + 1.35, other[2]};
+            }
+        }
+        double[] p = MinecraftBridge.getPlayerPos();
+        return new double[]{p[0], p[1] + 1.35, p[2]};
+    }
+
+    private static float[] computeLookAngles(double cx, double cy, double cz, double[] target) {
+        double dx = target[0] - cx;
+        double dy = target[1] - cy;
+        double dz = target[2] - cz;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        if (horiz < 0.001 && Math.abs(dy) < 0.001) {
+            return new float[]{0f, 0f};
+        }
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float pitch = (float) Math.max(-89f, Math.min(89f, -Math.toDegrees(Math.atan2(dy, Math.max(0.001, horiz)))));
+        return new float[]{pitch, yaw};
+    }
+
+    private static double[] findNearbyPlayerPos(String query) {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.level == null || query == null || query.isBlank()) return null;
+            String q = query.trim().toLowerCase();
+            for (var p : mc.level.players()) {
+                String n = p.getScoreboardName();
+                if (n != null && n.equalsIgnoreCase(q)) {
+                    return new double[]{p.getX(), p.getY(), p.getZ()};
+                }
+            }
+            for (var p : mc.level.players()) {
+                String n = p.getScoreboardName();
+                if (n != null && n.toLowerCase().contains(q)) {
+                    return new double[]{p.getX(), p.getY(), p.getZ()};
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static double catmullRom(double p0, double p1, double p2, double p3, double t) {
+        double t2 = t * t;
+        double t3 = t2 * t;
+        return 0.5 * (
+                (2.0 * p1)
+                + (-p0 + p2) * t
+                + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+        );
     }
 
     private void tickMove() {
@@ -549,8 +764,15 @@ public class CameraController {
         currentX = lerp(startX, targetX, smoothT);
         currentY = lerp(startY, targetY, smoothT);
         currentZ = lerp(startZ, targetZ, smoothT);
-        currentPitch = (float) lerp(startPitch, targetPitch, smoothT);
-        currentYaw   = lerpAngle(startYaw, targetYaw, smoothT);
+        if (moveLookAtPlayer) {
+            double[] p = MinecraftBridge.getPlayerPos();
+            float[] aim = computeLookAngles(currentX, currentY, currentZ, new double[]{p[0], p[1] + 1.35, p[2]});
+            currentPitch = aim[0];
+            currentYaw = aim[1];
+        } else {
+            currentPitch = (float) lerp(startPitch, targetPitch, smoothT);
+            currentYaw   = lerpAngle(startYaw, targetYaw, smoothT);
+        }
 
         applyPosition();
 
@@ -577,6 +799,18 @@ public class CameraController {
     }
 
     private void tickOrbit() {
+        // Если включено слежение за игроком — плавно двигаем центр орбиты вслед за выбранным персонажем!
+        if (orbitFollowPlayer) {
+            double[] liveTarget = !orbitTargetPlayer.isBlank()
+                    ? findNearbyPlayerPos(orbitTargetPlayer)
+                    : MinecraftBridge.getPlayerPos();
+            if (liveTarget != null) {
+                orbitCenterX = lerp(orbitCenterX, liveTarget[0], 0.2f);
+                orbitCenterY = lerp(orbitCenterY, liveTarget[1], 0.2f);
+                orbitCenterZ = lerp(orbitCenterZ, liveTarget[2], 0.2f);
+            }
+        }
+
         orbitAngle += orbitSpeed / 20.0;
         if (orbitAngle >= 360.0) orbitAngle -= 360.0;
 
@@ -586,10 +820,11 @@ public class CameraController {
         currentZ = orbitCenterZ + orbitRadius * Math.sin(radAngle);
 
         double dx = orbitCenterX - currentX;
+        double dy = (orbitCenterY + 1.35) - currentY;
         double dz = orbitCenterZ - currentZ;
         currentYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         double dist = Math.sqrt(dx * dx + dz * dz);
-        currentPitch = (float) -Math.toDegrees(Math.atan2(orbitHeight, dist));
+        currentPitch = (float) -Math.toDegrees(Math.atan2(dy, Math.max(0.001, dist)));
 
         applyPosition();
     }
@@ -676,17 +911,23 @@ public class CameraController {
     // ─── Геттеры ───────────────────────────────────────────────────────────────
 
     public double[] getCurrentPosition() {
-        if (!isMoving && !isOrbiting && !freecamActive) {
+        if (!isMoving && !isOrbiting && !isPathFlying && !freecamActive) {
+            if (hasPinnedCamera) {
+                return new double[]{pinnedX, pinnedY, pinnedZ};
+            }
             double[] p = MinecraftBridge.getPlayerPos();
             currentX = p[0];
-            currentY = p[1];
+            currentY = p[1] + 1.62;
             currentZ = p[2];
         }
         return new double[]{currentX, currentY, currentZ};
     }
 
     public float[] getCurrentRotation() {
-        if (!isMoving && !isOrbiting && !freecamActive) {
+        if (!isMoving && !isOrbiting && !isPathFlying && !freecamActive) {
+            if (hasPinnedCamera) {
+                return new float[]{pinnedPitch, pinnedYaw};
+            }
             float[] r = MinecraftBridge.getPlayerRot();
             currentPitch = r[0];
             currentYaw   = r[1];
@@ -696,7 +937,7 @@ public class CameraController {
 
     /** Позиция для мини-окошка превью-радара (сохраняет точку камеры даже на паузе .cam off). */
     public double[] getPreviewPosition() {
-        if (isMoving || isOrbiting || freecamActive || isPeeking) {
+        if (isMoving || isOrbiting || isPathFlying || freecamActive || isPeeking) {
             return new double[]{currentX, currentY, currentZ};
         }
         if (hasPinnedCamera) {
@@ -707,7 +948,7 @@ public class CameraController {
 
     /** Углы взгляда для мини-окошка превью-радара. */
     public float[] getPreviewRotation() {
-        if (isMoving || isOrbiting || freecamActive || isPeeking) {
+        if (isMoving || isOrbiting || isPathFlying || freecamActive || isPeeking) {
             return new float[]{currentPitch, currentYaw};
         }
         if (hasPinnedCamera) {
@@ -725,7 +966,7 @@ public class CameraController {
         return 0L;
     }
 
-    public boolean isMoving()        { return isMoving; }
+    public boolean isMoving()        { return isMoving || isPathFlying; }
     public boolean isOrbiting()      { return isOrbiting; }
     public boolean hasPinnedCamera() { return hasPinnedCamera; }
     public boolean isRecording()     { return isRecording; }

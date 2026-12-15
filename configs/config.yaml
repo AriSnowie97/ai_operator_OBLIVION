@@ -34,12 +34,12 @@ roles:
 
 safety:
   world_clamp:
-    min_x: -10000.0
-    max_x: 10000.0
+    min_x: -29999984.0
+    max_x: 29999984.0
     min_y: -64.0
     max_y: 320.0
-    min_z: -10000.0
-    max_z: 10000.0
+    min_z: -29999984.0
+    max_z: 29999984.0
   safe_spawn_waypoint: "safe_spawn"
   max_instant_jump_distance: 250.0  # Cooldown or deny if leap is too massive without smooth glide
 
